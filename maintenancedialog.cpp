@@ -1,17 +1,16 @@
 #include "maintenancedialog.h"
 #include "workbenchcontroller.h"
 #include "toolstyle.h"
-#include "ui_maintenancedialog.h"
-#include "ui_maintenancedata.h"
-#include "ui_maintenancetimeouts.h"
-#include "ui_maintenanceexceptions.h"
-#include "ui_maintenanceaudit.h"
 #include <QCheckBox>
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
@@ -21,33 +20,60 @@
 #include <QSignalBlocker>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QSplitter>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVariant>
+#include <QVBoxLayout>
 
 namespace
 {
-// 将表单窗口的尺寸和浅色配色适配到当前屏幕。
-void configureWindow(QDialog *window)
+// 创建可换行的状态或字段标签。
+QLabel *note(const QString &text, QWidget *parent)
 {
+    // 保存需要加入页面的说明控件。
+    auto *label = new QLabel(text, parent);
+    label->setWordWrap(true);
+    return label;
+}
+
+// 创建独立的非模态维护窗口，并适配屏幕可用区域。
+QDialog *childWindow(QWidget *parent, const char *name, const QString &title,
+                     const QSize &preferred, const QSize &minimum)
+{
+    // 保存关闭后复用的子窗口。
+    auto *window = new QDialog(parent);
+    window->setObjectName(name);
+    window->setWindowTitle(title);
+    window->setWindowModality(Qt::NonModal);
     window->setAttribute(Qt::WA_DeleteOnClose, false);
     window->setPalette(ToolStyle::lightPalette());
     window->setStyleSheet(ToolStyle::stylesheet());
-    // 保留Designer设置的尺寸，仅在屏幕不足时缩小。
-    const auto preferred = window->size();
     // 保存当前屏幕允许使用的窗口大小。
     QSize available(1280, 900);
     if (auto *screen = QGuiApplication::primaryScreen())
         available = screen->availableGeometry().size() - QSize(40, 60);
-    window->setMinimumSize(window->minimumSize().boundedTo(available));
+    window->setMinimumSize(minimum.boundedTo(available));
     window->resize(preferred.boundedTo(available));
+    return window;
 }
 
-// 使维护表格按内容分配列宽，其余固定属性由Designer表单定义。
-void configureTable(QTableWidget *table)
+// 创建按整行选择、只读且无本页排序的维护表格。
+QTableWidget *makeTable(const QStringList &headers, QWidget *parent)
 {
+    // 保存用于展示后台身份快照的表格。
+    auto *table = new QTableWidget(0, headers.size(), parent);
+    table->setHorizontalHeaderLabels(headers);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setAlternatingRowColors(true);
+    table->setSortingEnabled(false);
+    table->verticalHeader()->hide();
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setStretchLastSection(true);
+    return table;
 }
 
 // 将后台记录中的操作类型转成易读的中文名称。
@@ -100,35 +126,56 @@ QString localTime(const QString &value)
 MaintenanceDialog::MaintenanceDialog(WorkbenchController *controller, QWidget *parent)
     : QDialog(parent), m_controller(controller)
 {
-    // 从Designer表单建立维护中心，业务成员引用同一组控件。
-    Ui::MaintenanceDialog ui;
-    ui.setupUi(this);
-    configureWindow(this);
-    m_user = ui.adminUserInput;
-    m_password = ui.adminPasswordInput;
-    m_confirmation = ui.adminConfirmInput;
-    m_confirmationLabel = ui.adminConfirmLabel;
-    m_authState = ui.adminStateLabel;
-    m_setup = ui.adminSetupButton;
-    m_login = ui.adminLoginButton;
-    m_logout = ui.adminLogoutButton;
-    m_openData = ui.openDataMaintenanceButton;
-    m_openTimeouts = ui.openTimeoutSettingsButton;
-    m_openExceptions = ui.openExceptionMaintenanceButton;
-    m_openAudit = ui.openMaintenanceAuditButton;
-    m_status = ui.maintenanceStatusLabel;
-    m_refresh = ui.maintenanceRefreshButton;
-    buildAuthentication();
+    setObjectName("maintenanceDialog");
+    setWindowTitle(QStringLiteral("管理员维护"));
+    setStyleSheet(ToolStyle::stylesheet());
+    setPalette(ToolStyle::lightPalette());
+    resize(620, 350);
+    // 限制窗口尺寸，适配当前屏幕可用区域。
+    if (auto *screen = QGuiApplication::primaryScreen())
+        resize(qMin(620, screen->availableGeometry().width() - 40),
+               qMin(350, screen->availableGeometry().height() - 60));
+    // 保存维护窗口的整体布局。
+    auto *layout = new QVBoxLayout(this);
+    buildAuthentication(layout);
     buildDataPage();
     buildTimeoutPage();
     buildExceptionPage();
     buildAuditPage();
+    // 保存各维护子窗口的独立入口。
+    auto *navigation = new QGridLayout;
+    m_openData = new QPushButton(QStringLiteral("备份与恢复"), this);
+    m_openData->setObjectName("openDataMaintenanceButton");
+    m_openTimeouts = new QPushButton(QStringLiteral("测试超时"), this);
+    m_openTimeouts->setObjectName("openTimeoutSettingsButton");
+    m_openExceptions = new QPushButton(QStringLiteral("异常处置"), this);
+    m_openExceptions->setObjectName("openExceptionMaintenanceButton");
+    m_openAudit = new QPushButton(QStringLiteral("操作记录"), this);
+    m_openAudit->setObjectName("openMaintenanceAuditButton");
+    for (auto *button : {m_openData, m_openTimeouts, m_openExceptions, m_openAudit})
+        button->setMinimumHeight(40);
+    navigation->addWidget(m_openData, 0, 0);
+    navigation->addWidget(m_openTimeouts, 0, 1);
+    navigation->addWidget(m_openExceptions, 1, 0);
+    navigation->addWidget(m_openAudit, 1, 1);
+    layout->addLayout(navigation);
     connect(m_openData, &QPushButton::clicked, this, [this] { openWindow(m_dataWindow); });
     connect(m_openTimeouts, &QPushButton::clicked, this, [this] { openWindow(m_timeoutWindow); });
     connect(m_openExceptions, &QPushButton::clicked, this,
             [this] { openWindow(m_exceptionWindow); });
     connect(m_openAudit, &QPushButton::clicked, this, [this] { openWindow(m_auditWindow); });
+    m_status = note({}, this);
+    m_status->setObjectName("maintenanceStatusLabel");
+    m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_status->hide();
+    layout->addWidget(m_status);
+    // 保存维护记录的刷新入口。
+    auto *footer = new QHBoxLayout;
+    m_refresh = new QPushButton(QStringLiteral("刷新维护记录"), this);
+    m_refresh->setObjectName("maintenanceRefreshButton");
+    footer->addWidget(m_refresh);
+    footer->addStretch();
+    layout->addLayout(footer);
     connect(m_refresh, &QPushButton::clicked, m_controller,
             &WorkbenchController::refreshMaintenance);
     connect(m_controller, &WorkbenchController::maintenanceReady, this,
@@ -193,8 +240,50 @@ MaintenanceDialog::MaintenanceDialog(WorkbenchController *controller, QWidget *p
         m_controller->refreshMaintenance();
 }
 
-void MaintenanceDialog::buildAuthentication()
+void MaintenanceDialog::buildAuthentication(QVBoxLayout *layout)
 {
+    // 保存首次设置和登录控件所在分组。
+    auto *group = new QGroupBox(QStringLiteral("管理员身份"), this);
+    // 排列管理员名、密码和首次确认输入框。
+    auto *grid = new QGridLayout(group);
+    m_user = new QLineEdit(group);
+    m_user->setObjectName("adminUserInput");
+    m_user->setMaxLength(40);
+    m_user->setPlaceholderText(QStringLiteral("首次设置管理员名"));
+    m_password = new QLineEdit(group);
+    m_password->setObjectName("adminPasswordInput");
+    m_password->setEchoMode(QLineEdit::Password);
+    m_password->setMaxLength(128);
+    m_password->setPlaceholderText(QStringLiteral("至少10个字符"));
+    m_confirmation = new QLineEdit(group);
+    m_confirmation->setObjectName("adminConfirmInput");
+    m_confirmation->setEchoMode(QLineEdit::Password);
+    m_confirmation->setMaxLength(128);
+    m_confirmation->setPlaceholderText(QStringLiteral("再次输入密码"));
+    grid->addWidget(new QLabel(QStringLiteral("管理员名"), group), 0, 0);
+    grid->addWidget(m_user, 0, 1);
+    grid->addWidget(new QLabel(QStringLiteral("密码"), group), 1, 0);
+    grid->addWidget(m_password, 1, 1);
+    m_confirmationLabel = new QLabel(QStringLiteral("确认密码"), group);
+    grid->addWidget(m_confirmationLabel, 2, 0);
+    grid->addWidget(m_confirmation, 2, 1);
+    m_authState = note({}, group);
+    m_authState->setObjectName("adminStateLabel");
+    grid->addWidget(m_authState, 3, 0, 1, 2);
+    // 排列登录相关按钮，首次设置不会提供默认密码。
+    auto *actions = new QHBoxLayout;
+    m_setup = new QPushButton(QStringLiteral("首次设置管理员"), group);
+    m_setup->setObjectName("adminSetupButton");
+    m_login = new QPushButton(QStringLiteral("登录"), group);
+    m_login->setObjectName("adminLoginButton");
+    m_logout = new QPushButton(QStringLiteral("退出登录"), group);
+    m_logout->setObjectName("adminLogoutButton");
+    actions->addStretch();
+    actions->addWidget(m_setup);
+    actions->addWidget(m_login);
+    actions->addWidget(m_logout);
+    grid->addLayout(actions, 4, 0, 1, 2);
+    layout->addWidget(group);
     // 首次设置完成或失败后都清空两个密码输入框。
     connect(m_setup, &QPushButton::clicked, this,
             [this]
@@ -246,17 +335,36 @@ void MaintenanceDialog::buildAuthentication()
 
 void MaintenanceDialog::buildDataPage()
 {
-    m_dataWindow = new QDialog(this);
-    // 由完整的Designer表单创建备份恢复区域。
-    Ui::MaintenanceData ui;
-    ui.setupUi(m_dataWindow);
-    configureWindow(m_dataWindow);
-    m_backupDirectoryLabel = ui.backupDirectoryLabel;
-    m_backup = ui.maintenanceBackupButton;
-    m_validate = ui.maintenanceValidateButton;
-    m_restore = ui.maintenanceRestoreButton;
-    m_activate = ui.maintenanceActivateButton;
-    addWindowStatus(ui.maintenanceDataDialogStatusLabel);
+    m_dataWindow = childWindow(this, "maintenanceDataDialog", QStringLiteral("备份与恢复"),
+                               QSize(700, 300), QSize(520, 240));
+    // 排列备份路径和操作入口。
+    auto *layout = new QVBoxLayout(m_dataWindow);
+    // 保存备份文件位置及维护操作。
+    auto *backupGroup = new QGroupBox(QStringLiteral("数据库备份"), m_dataWindow);
+    // 排列备份位置和操作按钮。
+    auto *backupLayout = new QVBoxLayout(backupGroup);
+    m_backupDirectoryLabel = note(QStringLiteral("—"), backupGroup);
+    m_backupDirectoryLabel->setObjectName("backupDirectoryLabel");
+    m_backupDirectoryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    backupLayout->addWidget(m_backupDirectoryLabel);
+    // 分行排列备份与恢复操作。
+    auto *actions = new QGridLayout;
+    m_backup = new QPushButton(QStringLiteral("立即备份"), backupGroup);
+    m_backup->setObjectName("maintenanceBackupButton");
+    m_validate = new QPushButton(QStringLiteral("验证备份"), backupGroup);
+    m_validate->setObjectName("maintenanceValidateButton");
+    m_restore = new QPushButton(QStringLiteral("恢复到新目录"), backupGroup);
+    m_restore->setObjectName("maintenanceRestoreButton");
+    m_activate = new QPushButton(QStringLiteral("切换并重启"), backupGroup);
+    m_activate->setObjectName("maintenanceActivateButton");
+    actions->addWidget(m_backup, 0, 0);
+    actions->addWidget(m_validate, 0, 1);
+    actions->addWidget(m_restore, 1, 0);
+    actions->addWidget(m_activate, 1, 1);
+    backupLayout->addLayout(actions);
+    layout->addWidget(backupGroup);
+    layout->addStretch();
+    addWindowStatus(m_dataWindow, layout);
     connect(m_backup, &QPushButton::clicked, this, &MaintenanceDialog::backup);
     connect(m_validate, &QPushButton::clicked, this, &MaintenanceDialog::validateBackup);
     connect(m_restore, &QPushButton::clicked, this, &MaintenanceDialog::restore);
@@ -280,15 +388,32 @@ void MaintenanceDialog::buildDataPage()
 
 void MaintenanceDialog::buildTimeoutPage()
 {
-    m_timeoutWindow = new QDialog(this);
-    // 由Designer表单保留时限输入的范围、默认值及布局。
-    Ui::MaintenanceTimeouts ui;
-    ui.setupUi(m_timeoutWindow);
-    configureWindow(m_timeoutWindow);
-    m_runSeconds = ui.runTimeoutSeconds;
-    m_stepSeconds = ui.stepTimeoutSeconds;
-    m_saveTimeouts = ui.saveTimeoutsButton;
-    addWindowStatus(ui.maintenanceTimeoutDialogStatusLabel);
+    m_timeoutWindow = childWindow(this, "maintenanceTimeoutDialog", QStringLiteral("测试超时"),
+                                  QSize(460, 250), QSize(380, 220));
+    // 排列时限设置和关闭入口。
+    auto *layout = new QVBoxLayout(m_timeoutWindow);
+    // 保存之后新测试所使用的超时设置。
+    auto *timeoutGroup = new QGroupBox(QStringLiteral("新测试时限"), m_timeoutWindow);
+    // 排列整轮及单步时限。
+    auto *form = new QFormLayout(timeoutGroup);
+    m_runSeconds = new QSpinBox(timeoutGroup);
+    m_runSeconds->setObjectName("runTimeoutSeconds");
+    m_runSeconds->setRange(1, 86400);
+    m_runSeconds->setValue(120);
+    m_runSeconds->setSuffix(QStringLiteral(" 秒"));
+    m_stepSeconds = new QSpinBox(timeoutGroup);
+    m_stepSeconds->setObjectName("stepTimeoutSeconds");
+    m_stepSeconds->setRange(1, 86400);
+    m_stepSeconds->setValue(30);
+    m_stepSeconds->setSuffix(QStringLiteral(" 秒"));
+    form->addRow(QStringLiteral("整轮测试上限"), m_runSeconds);
+    form->addRow(QStringLiteral("每个步骤上限"), m_stepSeconds);
+    m_saveTimeouts = new QPushButton(QStringLiteral("保存超时规则"), timeoutGroup);
+    m_saveTimeouts->setObjectName("saveTimeoutsButton");
+    form->addRow(m_saveTimeouts);
+    layout->addWidget(timeoutGroup);
+    layout->addStretch();
+    addWindowStatus(m_timeoutWindow, layout);
     connect(m_runSeconds, &QSpinBox::valueChanged, this, [this] { m_timeoutDirty = true; });
     connect(m_stepSeconds, &QSpinBox::valueChanged, this, [this] { m_timeoutDirty = true; });
     connect(m_saveTimeouts, &QPushButton::clicked, this,
@@ -306,22 +431,67 @@ void MaintenanceDialog::buildTimeoutPage()
 
 void MaintenanceDialog::buildExceptionPage()
 {
-    m_exceptionWindow = new QDialog(this);
-    // 由Designer表单建立待核对任务和停用工位两组操作。
-    Ui::MaintenanceExceptions ui;
-    ui.setupUi(m_exceptionWindow);
-    configureWindow(m_exceptionWindow);
-    m_exceptions = ui.maintenanceExceptionTable;
-    m_suspended = ui.maintenanceSuspendedTable;
-    m_manualReason = ui.manualReasonInput;
-    m_resumeReason = ui.resumeReasonInput;
-    m_stopped = ui.stoppedConfirmed;
-    m_reset = ui.resetConfirmed;
-    m_resolve = ui.resolveExceptionButton;
-    m_resume = ui.resumeStationButton;
-    configureTable(m_exceptions);
-    configureTable(m_suspended);
-    addWindowStatus(ui.maintenanceExceptionDialogStatusLabel);
+    m_exceptionWindow = childWindow(this, "maintenanceExceptionDialog", QStringLiteral("异常处置"),
+                                    QSize(980, 690), QSize(720, 500));
+    // 排列可调整大小的异常任务和停用工位区域。
+    auto *layout = new QVBoxLayout(m_exceptionWindow);
+    // 允许操作员按需要分配两组表格的空间。
+    auto *splitter = new QSplitter(Qt::Vertical, m_exceptionWindow);
+    splitter->setChildrenCollapsible(false);
+    // 保存待处置任务列表及操作原因。
+    auto *exceptions = new QGroupBox(QStringLiteral("待核对任务"), splitter);
+    // 排列待处置任务和确认控件。
+    auto *exceptionLayout = new QVBoxLayout(exceptions);
+    m_exceptions = makeTable({QStringLiteral("工位"), QStringLiteral("产品 SN"),
+                              QStringLiteral("测试编号"), QStringLiteral("当前说明")},
+                             exceptions);
+    m_exceptions->setObjectName("maintenanceExceptionTable");
+    exceptionLayout->addWidget(m_exceptions, 1);
+    m_manualReason = new QPlainTextEdit(exceptions);
+    m_manualReason->setObjectName("manualReasonInput");
+    m_manualReason->setPlaceholderText(QStringLiteral("人工处置原因"));
+    m_manualReason->setMaximumHeight(60);
+    exceptionLayout->addWidget(m_manualReason);
+    // 保存停止确认和人工结算按钮行。
+    auto *manualActions = new QHBoxLayout;
+    m_stopped = new QCheckBox(QStringLiteral("已确认旧设备停止执行"), exceptions);
+    m_stopped->setObjectName("stoppedConfirmed");
+    m_resolve = new QPushButton(QStringLiteral("人工结算并停用工位"), exceptions);
+    m_resolve->setObjectName("resolveExceptionButton");
+    manualActions->addWidget(m_stopped);
+    manualActions->addStretch();
+    manualActions->addWidget(m_resolve);
+    exceptionLayout->addLayout(manualActions);
+    splitter->addWidget(exceptions);
+    // 保存人工处置后或安全检查所停用的工位。
+    auto *suspended = new QGroupBox(QStringLiteral("停用工位"), splitter);
+    // 排列停用列表和重新启用条件。
+    auto *suspendedLayout = new QVBoxLayout(suspended);
+    m_suspended = makeTable(
+        {QStringLiteral("工位"), QStringLiteral("关联测试编号"), QStringLiteral("停用原因")},
+        suspended);
+    m_suspended->setObjectName("maintenanceSuspendedTable");
+    suspendedLayout->addWidget(m_suspended, 1);
+    m_resumeReason = new QPlainTextEdit(suspended);
+    m_resumeReason->setObjectName("resumeReasonInput");
+    m_resumeReason->setPlaceholderText(QStringLiteral("重新启用原因"));
+    m_resumeReason->setMaximumHeight(56);
+    suspendedLayout->addWidget(m_resumeReason);
+    // 保存复位确认和启用按钮行。
+    auto *resumeActions = new QHBoxLayout;
+    m_reset = new QCheckBox(QStringLiteral("旧设备已复位或更换，可重新核对"), suspended);
+    m_reset->setObjectName("resetConfirmed");
+    m_resume = new QPushButton(QStringLiteral("重新启用工位"), suspended);
+    m_resume->setObjectName("resumeStationButton");
+    resumeActions->addWidget(m_reset);
+    resumeActions->addStretch();
+    resumeActions->addWidget(m_resume);
+    suspendedLayout->addLayout(resumeActions);
+    splitter->addWidget(suspended);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    layout->addWidget(splitter, 1);
+    addWindowStatus(m_exceptionWindow, layout);
     connect(m_exceptions, &QTableWidget::itemSelectionChanged, this,
             &MaintenanceDialog::updateSelectionActions);
     connect(m_suspended, &QTableWidget::itemSelectionChanged, this,
@@ -338,19 +508,27 @@ void MaintenanceDialog::buildExceptionPage()
 
 void MaintenanceDialog::buildAuditPage()
 {
-    m_auditWindow = new QDialog(this);
-    // 由Designer表单定义操作记录的表头和可伸缩区域。
-    Ui::MaintenanceAudit ui;
-    ui.setupUi(m_auditWindow);
-    configureWindow(m_auditWindow);
-    m_audit = ui.maintenanceAuditTable;
-    configureTable(m_audit);
-    addWindowStatus(ui.maintenanceAuditDialogStatusLabel);
+    m_auditWindow = childWindow(this, "maintenanceAuditDialog", QStringLiteral("操作记录"),
+                                QSize(1000, 580), QSize(700, 360));
+    // 将可滚动的审计表格作为窗口主体。
+    auto *layout = new QVBoxLayout(m_auditWindow);
+    m_audit =
+        makeTable({QStringLiteral("时间（本地）"), QStringLiteral("操作人"), QStringLiteral("操作"),
+                   QStringLiteral("测试编号"), QStringLiteral("工位"), QStringLiteral("原因")},
+                  m_auditWindow);
+    m_audit->setObjectName("maintenanceAuditTable");
+    layout->addWidget(m_audit, 1);
+    addWindowStatus(m_auditWindow, layout);
 }
 
-void MaintenanceDialog::addWindowStatus(QLabel *status)
+void MaintenanceDialog::addWindowStatus(QDialog *window, QVBoxLayout *layout)
 {
+    // 显示当前维护动作的完成状态或错误。
+    auto *status = note({}, window);
+    status->setObjectName(window->objectName() + "StatusLabel");
+    status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     status->hide();
+    layout->addWidget(status);
     m_windowStatuses.append(status);
 }
 

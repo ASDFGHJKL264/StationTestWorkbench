@@ -1,5 +1,4 @@
 #include "historydialog.h"
-#include "ui_historydialog.h"
 #include "workbenchcontroller.h"
 #include "models.h"
 #include "toolstyle.h"
@@ -10,6 +9,7 @@
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -17,22 +17,56 @@
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QTableView>
+#include <QVBoxLayout>
+
+namespace
+{
+// 创建统一样式的只读表格；parent 为所属控件，name 为控件名称。
+QTableView *table(QWidget *parent, const char *name)
+{
+    // view 为刚创建并待设置显示方式的表格。
+    auto *view = new QTableView(parent);
+    view->setObjectName(name);
+    view->setSelectionBehavior(QAbstractItemView::SelectRows);
+    view->setSelectionMode(QAbstractItemView::SingleSelection);
+    view->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    view->setAlternatingRowColors(true);
+    view->setShowGrid(true);
+    view->setWordWrap(false);
+    view->verticalHeader()->hide();
+    view->verticalHeader()->setDefaultSectionSize(28);
+    view->horizontalHeader()->setStretchLastSection(true);
+    view->horizontalHeader()->setMinimumSectionSize(50);
+    return view;
+}
+// 创建纯文本标签；text 为显示文字，parent 为所属控件。
+QLabel *label(const QString &text, QWidget *parent = nullptr)
+{
+    // value 为待显示纯文本的标签。
+    auto *value = new QLabel(text, parent);
+    value->setTextFormat(Qt::PlainText);
+    return value;
+}
+} // namespace
 
 HistoryDialog::HistoryDialog(WorkbenchController *controller, QWidget *parent)
     : QDialog(parent), m_controller(controller), m_history(new HistoryModel(this)),
       m_historySteps(new StepModel(this)), m_historyProxy(new QSortFilterProxyModel(this))
 {
-    buildUi();
+    setObjectName("historyDialog");
+    setWindowTitle(QStringLiteral("历史追溯"));
     setWindowModality(Qt::NonModal);
     setAttribute(Qt::WA_DeleteOnClose, false);
     setPalette(ToolStyle::lightPalette());
     setStyleSheet(ToolStyle::stylesheet() +
                   QStringLiteral("QDateEdit { min-height:23px; color:#222222; background:white; }"
                                  "QDateEdit:disabled { color:#666666; background:#eeeeee; }"));
+    resize(1080, 740);
     // 适配当前屏幕，不强制放大主窗口。
     if (auto *screen = QGuiApplication::primaryScreen())
-        resize(qMin(width(), screen->availableGeometry().width() - 40),
-               qMin(height(), screen->availableGeometry().height() - 60));
+        resize(qMin(1080, screen->availableGeometry().width() - 40),
+               qMin(740, screen->availableGeometry().height() - 60));
+    buildUi();
     connect(m_controller, &WorkbenchController::historyReady, this,
             // 显示查询结果；rows 为当前页记录，more 表示是否还有更早记录。
             [this](const QJsonArray &rows, bool more)
@@ -104,34 +138,62 @@ HistoryDialog::HistoryDialog(WorkbenchController *controller, QWidget *parent)
 
 void HistoryDialog::buildUi()
 {
-    // 从Designer表单绑定筛选、历史列表与步骤详情控件。
-    Ui::HistoryDialog ui;
-    ui.setupUi(this);
-    m_historyFilter = ui.historyFilter;
-    m_query = ui.queryHistoryButton;
-    m_older = ui.olderHistoryButton;
-    m_historyFromEnabled = ui.historyFromEnabled;
-    m_historyToEnabled = ui.historyToEnabled;
-    m_historyFromDate = ui.historyFromDate;
-    m_historyToDate = ui.historyToDate;
-    m_historyStation = ui.historyStationFilter;
-    m_historyVerdict = ui.historyVerdictFilter;
-    m_export = ui.exportReportButton;
-    m_exportFailedSns = ui.exportFailedSnsButton;
-    m_historySummary = ui.historySummary;
-    m_historyView = ui.historyView;
-    m_historyDetail = ui.historyDetail;
-    m_historyStepView = ui.historyStepView;
-    m_status = ui.historyStatus;
-    m_historyFromDate->setDate(QDate::currentDate());
-    m_historyToDate->setDate(QDate::currentDate());
-    for (int index = 0; index < m_historyStation->count(); ++index)
-        m_historyStation->setItemData(index, index);
-    // 判定代码独立于显示文案，Designer修改文字不影响查询。
-    const QStringList verdicts{QString{}, QStringLiteral("PASS"), QStringLiteral("FAIL"),
-                               QStringLiteral("UNKNOWN")};
-    for (int index = 0; index < verdicts.size(); ++index)
-        m_historyVerdict->setItemData(index, verdicts[index]);
+    // historyPage 为历史查询与导出页面。
+    auto *historyPage = this;
+    // historyLayout 纵向排列历史筛选、列表与步骤详情。
+    auto *historyLayout = new QVBoxLayout(historyPage);
+    historyLayout->setContentsMargins(8, 8, 8, 8);
+    // filterLayout 横向排列历史 SN 输入框和查询分页按钮。
+    auto *filterLayout = new QHBoxLayout;
+    m_historyFilter = new QLineEdit(historyPage);
+    m_historyFilter->setObjectName("historyFilter");
+    m_historyFilter->setMaxLength(64);
+    m_historyFilter->setPlaceholderText(QStringLiteral("产品 SN（留空查看全部）"));
+    m_historyFilter->setClearButtonEnabled(true);
+    filterLayout->addWidget(m_historyFilter, 1);
+    m_query = new QPushButton(QStringLiteral("查询 / 最新"), historyPage);
+    m_query->setObjectName("queryHistoryButton");
+    m_query->setEnabled(false);
+    filterLayout->addWidget(m_query);
+    m_older = new QPushButton(QStringLiteral("更早记录"), historyPage);
+    m_older->setObjectName("olderHistoryButton");
+    m_older->setEnabled(false);
+    filterLayout->addWidget(m_older);
+    historyLayout->addLayout(filterLayout);
+    // conditions 横向排列日期、工位和判定筛选条件。
+    auto *conditions = new QHBoxLayout;
+    conditions->setSpacing(6);
+    m_historyFromEnabled = new QCheckBox(QStringLiteral("开始日期"), historyPage);
+    m_historyFromEnabled->setObjectName("historyFromEnabled");
+    conditions->addWidget(m_historyFromEnabled);
+    m_historyFromDate = new QDateEdit(QDate::currentDate(), historyPage);
+    m_historyFromDate->setObjectName("historyFromDate");
+    m_historyFromDate->setDisplayFormat("yyyy-MM-dd");
+    m_historyFromDate->setCalendarPopup(true);
+    m_historyFromDate->setEnabled(false);
+    conditions->addWidget(m_historyFromDate);
+    m_historyToEnabled = new QCheckBox(QStringLiteral("结束日期"), historyPage);
+    m_historyToEnabled->setObjectName("historyToEnabled");
+    conditions->addWidget(m_historyToEnabled);
+    m_historyToDate = new QDateEdit(QDate::currentDate(), historyPage);
+    m_historyToDate->setObjectName("historyToDate");
+    m_historyToDate->setDisplayFormat("yyyy-MM-dd");
+    m_historyToDate->setCalendarPopup(true);
+    m_historyToDate->setEnabled(false);
+    conditions->addWidget(m_historyToDate);
+    m_historyStation = new QComboBox(historyPage);
+    m_historyStation->setObjectName("historyStationFilter");
+    m_historyStation->addItem(QStringLiteral("全部工位"), 0);
+    for (int station = 1; station <= 4; ++station)
+        m_historyStation->addItem(QStringLiteral("工位 %1").arg(station), station);
+    conditions->addWidget(m_historyStation);
+    m_historyVerdict = new QComboBox(historyPage);
+    m_historyVerdict->setObjectName("historyVerdictFilter");
+    m_historyVerdict->addItem(QStringLiteral("全部判定"), QString{});
+    for (const auto *verdict : {"PASS", "FAIL", "UNKNOWN"})
+        m_historyVerdict->addItem(QString::fromLatin1(verdict), QString::fromLatin1(verdict));
+    conditions->addWidget(m_historyVerdict);
+    historyLayout->addLayout(conditions);
     connect(m_historyFromEnabled, &QCheckBox::toggled, m_historyFromDate, &QWidget::setEnabled);
     connect(m_historyToEnabled, &QCheckBox::toggled, m_historyToDate, &QWidget::setEnabled);
     connect(m_historyFromEnabled, &QCheckBox::toggled, this, &HistoryDialog::historyFilterChanged);
@@ -143,6 +205,26 @@ void HistoryDialog::buildUi()
     connect(m_historyVerdict, &QComboBox::currentIndexChanged, this,
             &HistoryDialog::historyFilterChanged);
     connect(m_historyFilter, &QLineEdit::textChanged, this, &HistoryDialog::historyFilterChanged);
+    // exportLayout 横向排列两种历史导出按钮。
+    auto *exportLayout = new QHBoxLayout;
+    m_export = new QPushButton(QStringLiteral("导出本次报告"), historyPage);
+    m_export->setObjectName("exportReportButton");
+    m_export->setEnabled(false);
+    exportLayout->addWidget(m_export);
+    m_exportFailedSns = new QPushButton(QStringLiteral("导出异常 SN"), historyPage);
+    m_exportFailedSns->setObjectName("exportFailedSnsButton");
+    m_exportFailedSns->setEnabled(false);
+    exportLayout->addWidget(m_exportFailedSns);
+    exportLayout->addStretch();
+    historyLayout->addLayout(exportLayout);
+    m_historySummary = label(QStringLiteral("0 条"));
+    m_historySummary->setWordWrap(true);
+    m_historySummary->setObjectName("historySummary");
+    historyLayout->addWidget(m_historySummary);
+    // historySplit 分隔历史记录列表和所选记录的步骤详情。
+    auto *historySplit = new QSplitter(Qt::Vertical, historyPage);
+    historySplit->setChildrenCollapsible(false);
+    m_historyView = table(historySplit, "historyView");
     m_historyProxy->setSourceModel(m_history);
     m_historyProxy->setSortRole(HistoryModel::SortRole);
     m_historyProxy->setDynamicSortFilter(false);
@@ -157,11 +239,26 @@ void HistoryDialog::buildUi()
     m_historyView->setColumnWidth(3, 130);
     m_historyView->setColumnWidth(4, 95);
     m_historyView->setColumnWidth(5, 70);
+    historySplit->addWidget(m_historyView);
+    // historical 为所选历史记录的身份和步骤展示区。
+    auto *historical = new QWidget(historySplit);
+    // historicalLayout 纵向排列历史身份说明和步骤表。
+    auto *historicalLayout = new QVBoxLayout(historical);
+    historicalLayout->setContentsMargins(0, 6, 0, 0);
+    m_historyDetail = label(QStringLiteral("未选择记录"));
+    m_historyDetail->setObjectName("historyDetail");
+    m_historyDetail->setWordWrap(true);
+    m_historyDetail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    historicalLayout->addWidget(m_historyDetail);
+    m_historyStepView = table(historical, "historyStepView");
     m_historyStepView->setModel(m_historySteps);
     m_historyStepView->setItemDelegateForColumn(5, new QualityDelegate(m_historyStepView));
     m_historyStepView->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_historyStepView->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    ui.historySplit->setSizes({250, 180});
+    historicalLayout->addWidget(m_historyStepView);
+    historySplit->addWidget(historical);
+    historySplit->setSizes({250, 180});
+    historyLayout->addWidget(historySplit, 1);
     connect(m_historyView->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             // 选择历史行时刷新对应的配方和实测步骤。
             [this] { showHistorySelection(); });
@@ -178,8 +275,14 @@ void HistoryDialog::buildUi()
                 if (m_query->isEnabled())
                     queryHistory(false);
             });
+    // 显示操作结果，并把关闭入口留在表格之外。
+    auto *footer = new QHBoxLayout;
+    m_status = label({}, this);
+    m_status->setObjectName("historyStatus");
+    m_status->setWordWrap(true);
+    footer->addWidget(m_status, 1);
+    historyLayout->addLayout(footer);
 }
-
 void HistoryDialog::showHistorySelection()
 {
     // row 为当前选中的历史记录及其步骤详情。

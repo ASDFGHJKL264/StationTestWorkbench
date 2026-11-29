@@ -27,7 +27,6 @@ D:/demoqt6/
 │  ├─ recipeeditordialog.h/.cpp  配方草稿编辑、复制、JSON导入导出及发布结果
 │  ├─ models.h/.cpp             工位、步骤、历史及日志模型
 │  ├─ toolstyle.h               界面样式
-│  ├─ *.ui                      10个Designer表单，固定控件、文字和布局
 │  ├─ tests/                    平铺的独立测试、可选联调和历史查询基准
 │  ├─ scripts/                  验证、启动、打包和可选联合演示
 │  ├─ docs/                     架构、契约及验证记录

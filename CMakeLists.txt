@@ -1,13 +1,11 @@
 cmake_minimum_required(VERSION 3.19)
-project(StationTestWorkbench VERSION 0.5.1 LANGUAGES CXX)
+project(StationTestWorkbench VERSION 0.5.0 LANGUAGES CXX)
 # 指定项目源码使用的 C++ 语言标准。
 set(CMAKE_CXX_STANDARD 17)
 # 要求编译器严格支持所选 C++ 标准。
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 自动编译 Qt 资源文件。
 set(CMAKE_AUTORCC ON)
-# 根据Designer表单自动生成控件绑定头文件。
-set(CMAKE_AUTOUIC ON)
 include(CTest)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network Sql Widgets)
 qt_standard_project_setup()
@@ -66,9 +64,6 @@ qt_add_library(WorkbenchWidgets STATIC
     maintenancedialog.h maintenancedialog.cpp
     stationconfigurationdialog.h stationconfigurationdialog.cpp
     recipeeditordialog.h recipeeditordialog.cpp
-    mainwindow.ui historydialog.ui logdialog.ui stationconfigurationdialog.ui recipeeditordialog.ui
-    maintenancedialog.ui maintenancedata.ui maintenancetimeouts.ui
-    maintenanceexceptions.ui maintenanceaudit.ui
     toolstyle.h)
 target_link_libraries(WorkbenchWidgets PUBLIC WorkbenchRuntime Qt6::Widgets)
 

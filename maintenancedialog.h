@@ -11,6 +11,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QVBoxLayout;
 
 class MaintenanceDialog final : public QDialog
 {
@@ -24,8 +25,8 @@ class MaintenanceDialog final : public QDialog
     void done(int result) override;
 
   private:
-    // 连接管理员首次设置和登录操作。
-    void buildAuthentication();
+    // 构建管理员首次设置和登录区域。
+    void buildAuthentication(QVBoxLayout *layout);
     // 构建独立的备份和恢复窗口。
     void buildDataPage();
     // 构建独立的测试超时设置窗口。
@@ -34,8 +35,8 @@ class MaintenanceDialog final : public QDialog
     void buildExceptionPage();
     // 构建最近一百条维护记录表。
     void buildAuditPage();
-    // 登记维护子窗口的动态操作结果标签。
-    void addWindowStatus(QLabel *status);
+    // 为维护子窗口添加动态操作结果。
+    void addWindowStatus(QDialog *window, QVBoxLayout *layout);
     // 核验会话后打开指定维护子窗口。
     void openWindow(QDialog *window);
     // 接收 overview 后更新异常、工位、审计和配置快照。

@@ -1,7 +1,6 @@
 #include "stationconfigurationdialog.h"
 #include "runtimeconfiguration.h"
 #include "toolstyle.h"
-#include "ui_stationconfigurationdialog.h"
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
@@ -10,32 +9,42 @@
 #include <QScreen>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QVBoxLayout>
 
 StationConfigurationDialog::StationConfigurationDialog(const QString &dataDirectory,
                                                        const QList<StationEndpoint> &endpoints,
                                                        QWidget *parent)
     : QDialog(parent), m_dataDirectory(dataDirectory)
 {
-    // 加载Designer中的固定表格和保存入口。
-    Ui::StationConfigurationDialog ui;
-    ui.setupUi(this);
-    m_table = ui.stationConnectionTable;
-    m_status = ui.stationConfigurationStatus;
+    setObjectName("stationConfigurationDialog");
+    setWindowTitle(QStringLiteral("工位连接配置"));
+    setWindowModality(Qt::NonModal);
     setAttribute(Qt::WA_DeleteOnClose, false);
     setPalette(ToolStyle::lightPalette());
     setStyleSheet(ToolStyle::stylesheet());
+    resize(620, 310);
     if (auto *screen = QGuiApplication::primaryScreen())
-        resize(qMin(width(), screen->availableGeometry().width() - 40),
-               qMin(height(), screen->availableGeometry().height() - 60));
+        resize(qMin(620, screen->availableGeometry().width() - 40),
+               qMin(310, screen->availableGeometry().height() - 60));
+    // 排列配置表格、动态状态和保存操作。
+    auto *layout = new QVBoxLayout(this);
     // 供无工位连接的修复界面填入初始本机配置。
     auto settings = endpoints;
     if (settings.isEmpty())
         for (int index = 0; index < 4; ++index)
             settings.append({index + 1, "127.0.0.1", quint16(46501 + index)});
-    m_table->setRowCount(settings.size());
+    m_table = new QTableWidget(settings.size(), 3, this);
+    m_table->setObjectName("stationConnectionTable");
+    m_table->setHorizontalHeaderLabels(
+        {QStringLiteral("工位"), QStringLiteral("IP / 主机名"), QStringLiteral("端口")});
+    m_table->verticalHeader()->hide();
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setSelectionMode(QAbstractItemView::NoSelection);
+    m_table->setFocusPolicy(Qt::NoFocus);
+    m_table->verticalHeader()->setDefaultSectionSize(40);
     for (int row = 0; row < settings.size(); ++row)
     {
         // 保存当前行对应的固定业务工位编号。
@@ -56,11 +65,18 @@ StationConfigurationDialog::StationConfigurationDialog(const QString &dataDirect
         port->setValue(settings[row].port);
         m_table->setCellWidget(row, 2, port);
     }
-    // 动态输入框在保存按钮之后创建，打开时仍从第一个地址开始输入。
-    if (m_table->rowCount())
-        m_table->cellWidget(0, 1)->setFocus(Qt::OtherFocusReason);
-    connect(ui.saveStationConfigurationButton, &QPushButton::clicked, this,
-            &StationConfigurationDialog::save);
+    layout->addWidget(m_table, 1);
+    m_status = new QLabel(this);
+    m_status->setObjectName("stationConfigurationStatus");
+    m_status->setTextFormat(Qt::PlainText);
+    m_status->setWordWrap(true);
+    m_status->hide();
+    layout->addWidget(m_status);
+    // 只保存下次启动使用的配置，不中断正在进行的测试。
+    auto *saveButton = new QPushButton(QStringLiteral("保存（重启后生效）"), this);
+    saveButton->setObjectName("saveStationConfigurationButton");
+    layout->addWidget(saveButton, 0, Qt::AlignRight);
+    connect(saveButton, &QPushButton::clicked, this, &StationConfigurationDialog::save);
 }
 
 void StationConfigurationDialog::showError(const QString &message)
