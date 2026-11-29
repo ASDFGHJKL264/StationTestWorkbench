@@ -1,6 +1,7 @@
 #include "recipeeditordialog.h"
 #include "domain.h"
 #include "toolstyle.h"
+#include "ui_recipeeditordialog.h"
 #include "workbenchcontroller.h"
 #include <QApplication>
 #include <QComboBox>
@@ -9,10 +10,8 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QGuiApplication>
 #include <QHeaderView>
-#include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -24,7 +23,6 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QTableWidget>
-#include <QVBoxLayout>
 
 namespace
 {
@@ -40,103 +38,36 @@ QString numberText(double value)
 RecipeEditorDialog::RecipeEditorDialog(WorkbenchController *controller, QWidget *parent)
     : QDialog(parent), m_controller(controller)
 {
-    setObjectName("recipeEditorDialog");
-    setWindowTitle(QStringLiteral("配方编辑"));
-    setWindowModality(Qt::NonModal);
+    // 加载Designer中的固定布局，并绑定业务操作所需的控件。
+    Ui::RecipeEditorDialog ui;
+    ui.setupUi(this);
+    m_new = ui.newRecipeButton;
+    m_source = ui.recipeSourceCombo;
+    m_copy = ui.copyRecipeButton;
+    m_name = ui.recipeNameInput;
+    m_version = ui.recipeVersionInput;
+    m_steps = ui.recipeStepsTable;
+    m_add = ui.addRecipeStepButton;
+    m_remove = ui.removeRecipeStepButton;
+    m_up = ui.moveRecipeStepUpButton;
+    m_down = ui.moveRecipeStepDownButton;
+    m_status = ui.recipeEditorStatus;
+    m_import = ui.importRecipeJsonButton;
+    m_export = ui.exportRecipeJsonButton;
+    m_publish = ui.publishRecipeButton;
     setAttribute(Qt::WA_DeleteOnClose, false);
     setPalette(ToolStyle::lightPalette());
     setStyleSheet(ToolStyle::stylesheet());
-    resize(1000, 590);
     if (auto *screen = QGuiApplication::primaryScreen())
-        resize(qMin(1000, screen->availableGeometry().width() - 40),
-               qMin(590, screen->availableGeometry().height() - 60));
-    // 依次排列来源选择、配方身份、步骤和操作结果。
-    auto *layout = new QVBoxLayout(this);
-    // 将新建和复制入口集中在同一行。
-    auto *sources = new QHBoxLayout;
-    m_new = new QPushButton(QStringLiteral("新建"), this);
-    m_new->setObjectName("newRecipeButton");
-    sources->addWidget(m_new);
-    sources->addWidget(new QLabel(QStringLiteral("参考配方"), this));
-    m_source = new QComboBox(this);
-    m_source->setObjectName("recipeSourceCombo");
-    m_source->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_source->setMinimumContentsLength(18);
-    sources->addWidget(m_source, 1);
-    m_copy = new QPushButton(QStringLiteral("复制所选配方"), this);
-    m_copy->setObjectName("copyRecipeButton");
-    sources->addWidget(m_copy);
-    layout->addLayout(sources);
-    // 单独显示可编辑的名称与新版本编号。
-    auto *identity = new QFormLayout;
-    m_name = new QLineEdit(this);
-    m_name->setObjectName("recipeNameInput");
-    m_name->setMaxLength(100);
-    m_name->setClearButtonEnabled(true);
-    m_version = new QLineEdit(this);
-    m_version->setObjectName("recipeVersionInput");
-    m_version->setMaxLength(64);
-    m_version->setPlaceholderText(QStringLiteral("例如 product-v2"));
-    m_version->setClearButtonEnabled(true);
-    identity->addRow(QStringLiteral("配方名称"), m_name);
-    identity->addRow(QStringLiteral("版本号"), m_version);
-    layout->addLayout(identity);
-    m_steps = new QTableWidget(0, 6, this);
-    m_steps->setObjectName("recipeStepsTable");
-    m_steps->setHorizontalHeaderLabels({QStringLiteral("项目编号"), QStringLiteral("测试项目"),
-                                        QStringLiteral("单位"), QStringLiteral("下限"),
-                                        QStringLiteral("上限"), QStringLiteral("正常参考值")});
-    m_steps->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_steps->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_steps->setAlternatingRowColors(true);
-    m_steps->setSortingEnabled(false);
-    m_steps->setWordWrap(false);
-    m_steps->verticalHeader()->setDefaultSectionSize(34);
-    m_steps->horizontalHeader()->setMinimumSectionSize(65);
+        resize(qMin(width(), screen->availableGeometry().width() - 40),
+               qMin(height(), screen->availableGeometry().height() - 60));
+    // 按字段含义分配列宽，测试项目名称填满表格剩余空间。
     m_steps->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_steps->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_steps->setColumnWidth(0, 130);
     m_steps->setColumnWidth(2, 85);
     for (int column = 3; column < 6; ++column)
         m_steps->setColumnWidth(column, 145);
-    layout->addWidget(m_steps, 1);
-    // 将只影响步骤顺序和数量的动作放在表格下方。
-    auto *stepActions = new QHBoxLayout;
-    m_add = new QPushButton(QStringLiteral("添加项目"), this);
-    m_add->setObjectName("addRecipeStepButton");
-    m_remove = new QPushButton(QStringLiteral("删除项目"), this);
-    m_remove->setObjectName("removeRecipeStepButton");
-    m_up = new QPushButton(QStringLiteral("上移"), this);
-    m_up->setObjectName("moveRecipeStepUpButton");
-    m_down = new QPushButton(QStringLiteral("下移"), this);
-    m_down->setObjectName("moveRecipeStepDownButton");
-    for (auto *button : {m_add, m_remove, m_up, m_down})
-        stepActions->addWidget(button);
-    stepActions->addStretch();
-    layout->addLayout(stepActions);
-    m_status = new QLabel(this);
-    m_status->setObjectName("recipeEditorStatus");
-    m_status->setTextFormat(Qt::PlainText);
-    m_status->setWordWrap(true);
-    m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_status->hide();
-    layout->addWidget(m_status);
-    // 文件操作与数据库发布各有独立入口。
-    auto *publication = new QHBoxLayout;
-    m_import = new QPushButton(QStringLiteral("导入 JSON"), this);
-    m_import->setObjectName("importRecipeJsonButton");
-    m_export = new QPushButton(QStringLiteral("导出 JSON"), this);
-    m_export->setObjectName("exportRecipeJsonButton");
-    m_publish = new QPushButton(QStringLiteral("发布新版本"), this);
-    m_publish->setObjectName("publishRecipeButton");
-    for (auto *button :
-         {m_new, m_copy, m_add, m_remove, m_up, m_down, m_import, m_export, m_publish})
-        button->setAutoDefault(false);
-    publication->addWidget(m_import);
-    publication->addWidget(m_export);
-    publication->addStretch();
-    publication->addWidget(m_publish);
-    layout->addLayout(publication);
     connect(m_name, &QLineEdit::textChanged, this, &RecipeEditorDialog::markDirty);
     connect(m_version, &QLineEdit::textChanged, this, &RecipeEditorDialog::markDirty);
     connect(m_steps, &QTableWidget::itemChanged, this, &RecipeEditorDialog::markDirty);

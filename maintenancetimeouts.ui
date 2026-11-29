@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MaintenanceTimeouts</class>
+ <widget class="QDialog" name="maintenanceTimeoutDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>460</width>
+    <height>250</height>
+   </rect>
+  </property>
+  <property name="minimumSize">
+   <size>
+    <width>380</width>
+    <height>220</height>
+   </size>
+  </property>
+  <property name="windowTitle">
+   <string>测试超时</string>
+  </property>
+  <property name="windowModality">
+   <enum>Qt::NonModal</enum>
+  </property>
+  <layout class="QVBoxLayout" name="timeoutMaintenanceLayout" stretch="0,1,0">
+   <item>
+    <widget class="QGroupBox" name="timeoutGroup">
+     <property name="title">
+      <string>新测试时限</string>
+     </property>
+     <layout class="QFormLayout" name="timeoutForm">
+      <item row="0" column="0">
+       <widget class="QLabel" name="runTimeoutSecondsLabel">
+        <property name="text">
+         <string>整轮测试上限</string>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QSpinBox" name="runTimeoutSeconds">
+        <property name="minimum">
+         <number>1</number>
+        </property>
+        <property name="maximum">
+         <number>86400</number>
+        </property>
+        <property name="value">
+         <number>120</number>
+        </property>
+        <property name="suffix">
+         <string> 秒</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="stepTimeoutSecondsLabel">
+        <property name="text">
+         <string>每个步骤上限</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <widget class="QSpinBox" name="stepTimeoutSeconds">
+        <property name="minimum">
+         <number>1</number>
+        </property>
+        <property name="maximum">
+         <number>86400</number>
+        </property>
+        <property name="value">
+         <number>30</number>
+        </property>
+        <property name="suffix">
+         <string> 秒</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0" colspan="2">
+       <widget class="QPushButton" name="saveTimeoutsButton">
+        <property name="text">
+         <string>保存超时规则</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <spacer name="timeoutMaintenanceSpacer">
+     <property name="orientation">
+      <enum>Qt::Vertical</enum>
+     </property>
+     <property name="sizeHint">
+      <size>
+       <width>20</width>
+       <height>40</height>
+      </size>
+     </property>
+    </spacer>
+   </item>
+   <item>
+    <widget class="QLabel" name="maintenanceTimeoutDialogStatusLabel">
+     <property name="text">
+      <string />
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="textInteractionFlags">
+      <set>Qt::TextSelectableByMouse</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources />
+ <connections />
+</ui>

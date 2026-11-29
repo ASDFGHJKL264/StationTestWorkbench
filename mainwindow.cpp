@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "ui_mainwindow.h"
 #include "historydialog.h"
 #include "logdialog.h"
 #include "maintenancedialog.h"
@@ -12,50 +13,18 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QComboBox>
-#include <QFrame>
-#include <QGridLayout>
-#include <QGroupBox>
 #include <QGuiApplication>
 #include <QHeaderView>
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QStatusBar>
 #include <QTableView>
-#include <QToolBar>
 #include <QTimer>
-#include <QVBoxLayout>
 
 namespace
 {
-// 创建统一样式的只读表格；parent 为所属控件，name 为控件名称。
-QTableView *table(QWidget *parent, const char *name)
-{
-    // view 为刚创建并待设置显示方式的表格。
-    auto *view = new QTableView(parent);
-    view->setObjectName(name);
-    view->setSelectionBehavior(QAbstractItemView::SelectRows);
-    view->setSelectionMode(QAbstractItemView::SingleSelection);
-    view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    view->setAlternatingRowColors(true);
-    view->setShowGrid(true);
-    view->setWordWrap(false);
-    view->verticalHeader()->hide();
-    view->verticalHeader()->setDefaultSectionSize(28);
-    view->horizontalHeader()->setStretchLastSection(true);
-    view->horizontalHeader()->setMinimumSectionSize(50);
-    return view;
-}
-// 创建纯文本标签；text 为显示文字，parent 为所属控件。
-QLabel *label(const QString &text, QWidget *parent = nullptr)
-{
-    // value 为待显示纯文本的标签。
-    auto *value = new QLabel(text, parent);
-    value->setTextFormat(Qt::PlainText);
-    return value;
-}
 // 打开隐藏复用的业务窗口，不改变共享后台的运行状态。
 void openWindow(QDialog *window)
 {
@@ -80,18 +49,15 @@ MainWindow::MainWindow(const QString &dataDirectory, const QList<StationEndpoint
         RuntimeConfiguration::loadStationEndpoints(dataDirectory, endpoints, &connectionError);
     m_stationConfigurationDialog = new StationConfigurationDialog(
         dataDirectory, connectionError.isEmpty() ? configuredEndpoints : endpoints, this);
-    setWindowTitle(QStringLiteral("多工位功能测试与追溯"));
-    resize(1080, 740);
-    setMinimumSize(860, 600);
+    buildUi();
     // 按当前屏幕限制初始尺寸，子窗口不再挤占测试区。
     if (auto *screen = QGuiApplication::primaryScreen())
     {
-        setMinimumSize(qMin(860, screen->availableGeometry().width() - 40),
-                       qMin(600, screen->availableGeometry().height() - 60));
-        resize(qMin(1080, screen->availableGeometry().width() - 40),
-               qMin(740, screen->availableGeometry().height() - 60));
+        setMinimumSize(qMin(minimumWidth(), screen->availableGeometry().width() - 40),
+                       qMin(minimumHeight(), screen->availableGeometry().height() - 60));
+        resize(qMin(width(), screen->availableGeometry().width() - 40),
+               qMin(height(), screen->availableGeometry().height() - 60));
     }
-    buildUi();
     buildNavigation();
     for (const auto &ep : configuredEndpoints)
         m_stations->updateStation({{"stationId", ep.stationId},
@@ -209,28 +175,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 void MainWindow::buildNavigation()
 {
-    // 将业务窗口入口放到独立工具栏，主窗口只显示当前测试。
-    auto *navigation = addToolBar(QStringLiteral("窗口"));
-    navigation->setObjectName("windowNavigation");
-    navigation->setMovable(false);
-    navigation->setFloatable(false);
-    // 复用同一个历史窗口，保留当前查询与分页。
-    auto *history = new QAction(QStringLiteral("历史追溯"), this);
-    history->setObjectName("openHistoryAction");
-    // 复用日志窗口及其持续更新的缓存。
-    auto *logs = new QAction(QStringLiteral("运行日志"), this);
-    logs->setObjectName("openLogAction");
-    // 单独配置各工位的IP和端口，不占用当前测试区域。
-    auto *connections = new QAction(QStringLiteral("工位配置"), this);
-    connections->setObjectName("openStationConfigurationAction");
-    // 管理员维护与正常测试操作各自独立。
-    auto *maintenance = new QAction(QStringLiteral("管理员维护"), this);
-    maintenance->setObjectName("openMaintenanceAction");
-    navigation->addAction(history);
-    navigation->addAction(logs);
-    navigation->addSeparator();
-    navigation->addAction(connections);
-    navigation->addAction(maintenance);
+    // 绑定Designer中定义的四个业务窗口入口。
+    auto *history = findChild<QAction *>("openHistoryAction");
+    // 打开独立运行日志窗口。
+    auto *logs = findChild<QAction *>("openLogAction");
+    // 打开工位连接配置窗口。
+    auto *connections = findChild<QAction *>("openStationConfigurationAction");
+    // 打开受认证保护的维护中心。
+    auto *maintenance = findChild<QAction *>("openMaintenanceAction");
     connect(history, &QAction::triggered, this, [this] { openWindow(m_historyDialog); });
     connect(logs, &QAction::triggered, this, [this] { openWindow(m_logDialog); });
     connect(connections, &QAction::triggered, this,
@@ -246,53 +198,31 @@ void MainWindow::buildNavigation()
 
 void MainWindow::buildUi()
 {
+    // 从Designer表单创建固定控件，控件生命周期由当前窗口管理。
+    Ui::MainWindow ui;
+    ui.setupUi(this);
+    m_connectionSummary = ui.connections;
+    m_stationView = ui.stationView;
+    m_stationTitle = ui.stationTitle;
+    m_snInput = ui.snInput;
+    m_recipe = ui.recipeCombo;
+    m_editRecipe = ui.openRecipeEditorButton;
+    m_start = ui.startButton;
+    m_cancel = ui.cancelButton;
+    m_reconcile = ui.reconcileButton;
+    m_detail = ui.detail;
+    m_runIdentity = ui.runIdentity;
+    m_stepView = ui.stepView;
     // Resolve all roles locally so a later system palette change cannot recolor text alone.
     setPalette(ToolStyle::lightPalette());
-    setStyleSheet(ToolStyle::stylesheet() +
-                  QStringLiteral("QDateEdit { min-height:23px; color:#222222; background:white; }"
-                                 "QDateEdit:disabled { color:#666666; background:#eeeeee; }"));
-    // central 为容纳全部界面区域的中心控件。
-    auto *central = new QWidget(this);
-    setCentralWidget(central);
-    // root 为主窗口各区域的纵向布局。
-    auto *root = new QVBoxLayout(central);
-    root->setContentsMargins(10, 8, 10, 6);
-    root->setSpacing(8);
-    // header 为标题、在线工位数和模拟标记所在区域。
-    auto *header = new QFrame(central);
-    header->setObjectName("masthead");
-    // headerLayout 横向排列窗口顶部信息。
-    auto *headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(0, 2, 0, 2);
-    // title 为窗口顶部的工作台名称标签。
-    auto *title = label(QStringLiteral("多工位功能测试与追溯"));
-    title->setObjectName("appTitle");
-    headerLayout->addWidget(title);
-    headerLayout->addStretch();
-    m_connectionSummary = label(QStringLiteral("等待后台就绪"));
-    m_connectionSummary->setObjectName("connections");
-    headerLayout->addWidget(m_connectionSummary);
-    // badge 提醒操作员当前使用模拟数据。
-    auto *badge = label(QStringLiteral("模拟数据"));
-    badge->setObjectName("simBadge");
-    headerLayout->addWidget(badge);
-    root->addWidget(header);
-
-    // board 为工位状态表所在的分组框。
-    auto *board = new QGroupBox(QStringLiteral("工位状态"), central);
-    // boardLayout 安排工位状态表的位置。
-    auto *boardLayout = new QVBoxLayout(board);
-    boardLayout->setContentsMargins(8, 8, 8, 6);
-    m_stationView = table(board, "stationView");
+    setStyleSheet(ToolStyle::stylesheet());
     m_stationView->setModel(m_stations);
     m_stationView->setColumnHidden(7, true);
     m_stationView->setItemDelegateForColumn(5, new QualityDelegate(m_stationView));
-    // widths 保存工位状态表各列的初始宽度。
+    // 模型列宽在绑定数据模型后设置，保持历史显示比例。
     const QList<int> widths{64, 60, 150, 170, 140, 80, 80, 250};
     for (int c = 0; c < widths.size(); ++c)
         m_stationView->setColumnWidth(c, widths[c]);
-    boardLayout->addWidget(m_stationView);
-    root->addWidget(board);
     connect(m_stationView->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             // 切换所选工位时刷新测试详情和配方预览。
             [this]
@@ -301,54 +231,6 @@ void MainWindow::buildUi()
                 syncRecipePreview();
             });
 
-    // 分行显示产品、配方及测试动作，避免横向拥挤。
-    auto *commands = new QFrame(central);
-    commands->setObjectName("commandBar");
-    // 对齐每行输入框及操作按钮。
-    auto *grid = new QGridLayout(commands);
-    grid->setContentsMargins(0, 2, 0, 2);
-    grid->setHorizontalSpacing(8);
-    grid->setVerticalSpacing(8);
-    m_stationTitle = label(QStringLiteral("工位 —"), commands);
-    m_stationTitle->setObjectName("stationTitle");
-    m_stationTitle->setMinimumWidth(70);
-    grid->addWidget(m_stationTitle, 0, 0);
-    grid->addWidget(label(QStringLiteral("产品 SN"), commands), 0, 1);
-    m_snInput = new QLineEdit(commands);
-    m_snInput->setObjectName("snInput");
-    m_snInput->setMaxLength(64);
-    m_snInput->setPlaceholderText(QStringLiteral("输入或扫码产品序列号"));
-    m_snInput->setClearButtonEnabled(true);
-    grid->addWidget(m_snInput, 0, 2, 1, 3);
-    grid->addWidget(label(QStringLiteral("配方"), commands), 1, 1);
-    m_recipe = new QComboBox(commands);
-    m_recipe->setObjectName("recipeCombo");
-    m_recipe->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_recipe->setMinimumContentsLength(18);
-    grid->addWidget(m_recipe, 1, 2, 1, 2);
-    m_editRecipe = new QPushButton(QStringLiteral("配方编辑"), commands);
-    m_editRecipe->setObjectName("openRecipeEditorButton");
-    grid->addWidget(m_editRecipe, 1, 4);
-    // 将三个测试动作作为同一操作组。
-    auto *actions = new QHBoxLayout;
-    actions->setContentsMargins(0, 0, 0, 0);
-    m_start = new QPushButton(QStringLiteral("开始测试"), commands);
-    m_start->setObjectName("startButton");
-    m_start->setEnabled(false);
-    actions->addWidget(m_start);
-    m_cancel = new QPushButton(QStringLiteral("请求取消"), commands);
-    m_cancel->setObjectName("cancelButton");
-    m_cancel->setEnabled(false);
-    actions->addWidget(m_cancel);
-    m_reconcile = new QPushButton(QStringLiteral("重新核对"), commands);
-    m_reconcile->setObjectName("reconcileButton");
-    m_reconcile->setEnabled(false);
-    actions->addWidget(m_reconcile);
-    actions->addStretch();
-    grid->addLayout(actions, 2, 2, 1, 3);
-    grid->setColumnStretch(2, 1);
-    grid->setColumnStretch(3, 1);
-    root->addWidget(commands);
     connect(m_snInput, &QLineEdit::textChanged, this, &MainWindow::updateCommandAvailability);
     connect(m_snInput, &QLineEdit::returnPressed, this,
             // 扫码回车时，在允许开始的情况下触发测试。
@@ -394,28 +276,10 @@ void MainWindow::buildUi()
                 }
             });
 
-    // execution 为左侧当前测试的分组框。
-    auto *execution = new QGroupBox(QStringLiteral("当前测试"), central);
-    // exec 纵向排列当前测试的身份、步骤和提示。
-    auto *exec = new QVBoxLayout(execution);
-    exec->setContentsMargins(8, 8, 8, 6);
-    exec->setSpacing(6);
-    m_detail = label(QStringLiteral("待连接"));
-    m_detail->setObjectName("detail");
-    m_detail->setWordWrap(true);
-    exec->addWidget(m_detail);
-    m_runIdentity = label(QStringLiteral("配方预览"));
-    m_runIdentity->setObjectName("runIdentity");
-    m_runIdentity->setWordWrap(true);
-    m_runIdentity->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    exec->addWidget(m_runIdentity);
-    m_stepView = table(execution, "stepView");
     m_stepView->setModel(m_steps);
     m_stepView->setItemDelegateForColumn(5, new QualityDelegate(m_stepView));
     m_stepView->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_stepView->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    exec->addWidget(m_stepView, 1);
-    root->addWidget(execution, 1);
 }
 
 int MainWindow::selectedStationId() const
