@@ -1,5 +1,5 @@
 #include "adminaccess.h"
-#include <QtTest>
+#include <QTest>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>

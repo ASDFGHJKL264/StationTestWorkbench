@@ -28,7 +28,7 @@
 
 编辑窗口可导入、导出JSON；导入只建立草稿，导出不发布。错误输入、重复编号、版本冲突和写入失败均保留草稿；隐藏窗口后重开继续编辑，退出主窗口时会确认尚未发布的手动修改，发布在途时等待结果后退出。来源列表刷新不会覆盖当前草稿。
 
-历史追溯窗口按完整 SN 精确匹配，留空查询全部；可组合本地日期范围、工位和质量判定筛选。日期默认不启用，结束日期包含当天。每页最多100条，采用 ID 游标翻页；表头排序仅作用于当前页。
+历史追溯窗口按完整 SN 精确匹配，留空查询全部；本地日期范围、工位、配方版本和质量判定可任意组合筛选，条件之间取交集。日期默认不启用，结束日期包含当天。每页最多100条，采用 ID 游标翻页；表头排序仅作用于当前页。
 
 “工位配置”窗口按现有工位编号分别设置IP或主机名和TCP端口，支持IPv4、IPv6，端口范围1至65535。点击“保存（重启后生效）”后原子保存，当前测试继续使用原连接；重新启动工作台后自动使用新配置。错误地址、重复目标和写入失败均有提示，并保留原文件。此窗口不改变工位数量，初始数量仍由启动参数指定。
 
@@ -48,10 +48,11 @@
 
 长期离线任务可由管理员填写原因、确认设备已停止后人工结算。程序先冻结连接，再将UNKNOWN结果、处置记录和工位停用状态放在同一事务提交；失败保留原占用。之后须确认旧设备已复位或更换并填写原因才能重新启用。旧测试编号的迟到结果不会覆盖人工结算，也不会得到结果确认；若旧设备带着该编号重连会再次停用。演示模拟器若保留旧运行，应换用新的模拟器状态目录模拟设备复位。审计页展示最近100项记录，完整记录保存在数据库。
 
-历史记录页支持两种导出：
+历史窗口统一使用“按条件筛选并导出”入口，仅生成 UTF-8 BOM CSV。选择“不合格”即可导出异常测试，和配方、工位、SN、日期条件取交集。导出使用点击时的筛选条件，覆盖全部匹配记录，不受当前页、排序或选中行影响；同一 SN 的不同测试轮次分别保留。
 
-- “导出本次报告”：导出所选运行的 HTML 报告，包含身份、配方快照哈希、限值、步骤与未执行项。
-- “导出异常 SN”：读取全部已归档 FAIL 记录，按 SN 去重导出 UTF-8 BOM CSV，不受当前查询和分页限制。复测 PASS 不抹除历史 FAIL；取消、未知和未归档运行不作为失败记录。没有异常时输出 SN 表头，成功后日志显示数量。表格软件导入时将 SN 列设为文本可保留前导零。
+CSV 包含筛选条件和逐项测试明细，使用每次运行绑定的配方快照、限值、测量值及判定，未执行/未归档项目明确标注。文件末尾给出导出测试总条数、合格与不合格个数、已判定数和整体不合格率，以及每个配方版本、每个测试项目的实测次数、不合格次数和不合格率。
+
+整体不合格率为 FAIL ÷ (PASS + FAIL)，取消、未知、待判定单列，不算合格或不合格；各项目不合格率为该项目 FAIL 次数 ÷ 实测次数，包含取消测试中已经归档的实测项目，缺测不计入分母。无可判定或实测数据时显示 N/A。不同配方版本的同名项目分别统计，避免混用限值；次数按测试轮次计算，不按 SN 去重。表格软件导入 CSV 时将 SN 列设为文本可保留前导零。
 
 两个工程均已构建后，可选的 `启动演示.cmd` 从同级模拟器工程启动模拟器和客户端，退出本次客户端时结束该脚本启动的模拟器。联合演示默认工位3电流超限、工位4丢弃首次归档确认。它只作为源码目录中的辅助入口，不包含在主程序独立便携包内。
 
@@ -92,7 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-portable.ps1
 ```
 
-主程序包位于 `dist/StationTestWorkbench-0.5.0-win64.zip`，只包含工作台及所需 Qt 运行库。打包名称从 CMake 项目版本读取，每次使用全新的暂存目录，只复制已纳入版本控制的说明和配方，运行数据不进入 ZIP。重复打包时，旧便携目录连同其中的本地数据保存在 `build/package-backup-*`，新包保持干净。模拟器使用另一工程的打包脚本，生成单独的 `StationSimulator-0.1.0-win64.zip`。主程序部署验证允许工位离线，确认独立启动、SQLite、日志以及版本和文件哈希一致。
+主程序包位于 `dist/StationTestWorkbench-0.6.0-win64.zip`，只包含工作台及所需 Qt 运行库。打包名称从 CMake 项目版本读取，每次使用全新的暂存目录，只复制已纳入版本控制的说明和配方，运行数据不进入 ZIP。重复打包时，旧便携目录连同其中的本地数据保存在 `build/package-backup-*`，新包保持干净。模拟器使用另一工程的打包脚本，生成单独的 `StationSimulator-0.1.0-win64.zip`。主程序部署验证允许工位离线，确认独立启动、SQLite、日志以及版本和文件哈希一致。
 
 ## 配方与一致性
 
@@ -112,15 +113,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke-portable.ps1
 CMakeLists.txt           两个库、主程序及测试的统一构建配置
 main.cpp                 操作员主程序入口
 domain.* stationendpoint.h 配方、身份、质量判定和连接配置
-testengine.*             工位通信与测试执行状态机
-repository.*             SQLite事务、恢复、历史、HTML与异常SN导出
+testengine*.cpp executiontiming.* 工位通信、测试执行、异常恢复及执行计时
+repository.*             数据库连接、结构升级及统一调用入口
+recipestore.* runstore.* 配方存储与测试归档
+historystore.* maintenancestore.* 历史导出、异常处置及操作记录
 workbenchcontroller.*    应用协调与线程生命周期
-workbenchmaintenance.cpp 管理员门禁、维护协调、每日备份与新库切换
+workbench*.cpp           按测试、配方、追溯、认证、备份和异常分别协调
 adminaccess.* runtimeconfiguration.* 本机认证、时限设置和数据目录指向
-databasemaintenance.* maintenancedialog.* 独立快照验证恢复、维护窗口
+databasemaintenance.*    独立快照验证及恢复
+maintenancedialog.*     维护中心认证与子窗口协调
+backuprestoredialog.* timeoutdialog.* 备份恢复窗口与超时窗口
+exceptiondialog.* auditdialog.* 异常处置窗口与操作记录窗口
 historydialog.* logdialog.* 独立历史追溯和运行日志窗口
 framecodec.* asyncfilelogger.* 通信帧与异步日志
-mainwindow.* models.* toolstyle.h 窗口、表格模型和样式
+mainwindow.*            操作员主窗口
+stationmodel.* stepmodel.* historymodel.* boundedlogmodel.* 各业务表格模型
+qualitydelegate.* modelpresentation.* toolstyle.h 显示规则和样式
 tests/                   独立测试、可选联调及历史查询基准
 scripts/ docs/ recipes/  验证、启动、打包、说明与配方示例
 ```

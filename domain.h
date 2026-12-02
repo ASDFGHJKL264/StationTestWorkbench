@@ -18,4 +18,4 @@ bool evaluate(const QJsonObject &request, const QJsonObject &result, QJsonArray 
               QString *verdict, QString *error = nullptr);
 // 将 object 转成紧凑 JSON 字节，供存储和内容比较使用。
 QByteArray canonical(const QJsonObject &object);
-} // namespace Domain
+}

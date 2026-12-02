@@ -4,7 +4,8 @@
 #include "adminaccess.h"
 #include "repository.h"
 #include "domain.h"
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QDir>
 #include <QFile>

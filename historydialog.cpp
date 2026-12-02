@@ -1,11 +1,14 @@
 #include "historydialog.h"
 #include "workbenchcontroller.h"
-#include "models.h"
+#include "historymodel.h"
+#include "stepmodel.h"
+#include "qualitydelegate.h"
 #include "toolstyle.h"
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateEdit>
+#include <QDateTime>
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QHeaderView>
@@ -14,6 +17,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QTableView>
@@ -47,8 +51,9 @@ QLabel *label(const QString &text, QWidget *parent = nullptr)
     value->setTextFormat(Qt::PlainText);
     return value;
 }
-} // namespace
+}
 
+// 创建独立历史窗口，复用主窗口的后台控制器
 HistoryDialog::HistoryDialog(WorkbenchController *controller, QWidget *parent)
     : QDialog(parent), m_controller(controller), m_history(new HistoryModel(this)),
       m_historySteps(new StepModel(this)), m_historyProxy(new QSortFilterProxyModel(this))
@@ -92,16 +97,18 @@ HistoryDialog::HistoryDialog(WorkbenchController *controller, QWidget *parent)
                 else
                     showHistorySelection();
             });
-    connect(m_controller, &WorkbenchController::reportReady, this,
-            // 反馈报告导出；path 为文件位置，ok 为成功标记，error 为失败原因。
-            [this](const QString &path, bool ok, const QString &error)
+    connect(m_controller, &WorkbenchController::historyCsvExported, this,
+            // 只接收本窗口本次导出的回报，记录数按测试而非明细行计算。
+            [this](const QString &path, bool ok, qint64 count, const QString &error)
             {
-                m_reportBusy = false;
+                if (!m_exportBusy || path != m_exportPath)
+                    return;
+                m_exportBusy = false;
+                m_exportPath.clear();
+                m_export->setText(QStringLiteral("按条件筛选并导出"));
                 showHistorySelection();
-                // text 为本次报告导出结果的提示文字。
-                const auto text = ok ? QStringLiteral("测试报告已导出：") + path
-                                     : QStringLiteral("测试报告导出失败：") + error;
-                m_status->setText(text);
+                m_status->setText(ok ? QStringLiteral("已导出 %1 条测试及项目统计：%2").arg(count).arg(path)
+                                     : QStringLiteral("CSV 导出失败：") + error);
             });
     connect(m_controller, &WorkbenchController::historyFailed, this,
             // 恢复查询操作并提示失败；error 为查询失败原因。
@@ -113,16 +120,23 @@ HistoryDialog::HistoryDialog(WorkbenchController *controller, QWidget *parent)
                                     m_hasOlder && m_history->lastId() > 0);
                 m_historySummary->setText(QStringLiteral("历史查询失败：") + error);
             });
-    connect(m_controller, &WorkbenchController::failedSnsExported, this,
-            // 恢复导出按钮，并显示文件位置、数量或失败原因。
-            [this](const QString &path, bool ok, qint64 count, const QString &error)
+    connect(m_controller, &WorkbenchController::recipesReady, this,
+            // 列表刷新不改变正在使用的筛选版本，更不会修改已经提交的导出条件。
+            [this](const QJsonArray &recipes)
             {
-                m_failedSnsBusy = false;
-                m_exportFailedSns->setText(QStringLiteral("导出异常 SN"));
-                m_exportFailedSns->setEnabled(m_backendReady);
-                m_status->setText(
-                    ok ? QStringLiteral("已导出 %1 个异常 SN：%2").arg(count).arg(path)
-                       : QStringLiteral("导出失败：") + error);
+                const auto selected = m_historyRecipe->currentData().toString();
+                const QSignalBlocker blocker(m_historyRecipe);
+                m_historyRecipe->clear();
+                m_historyRecipe->addItem(QStringLiteral("全部配方"), QString{});
+                for (const auto &value : recipes)
+                {
+                    const auto recipe = value.toObject();
+                    const auto version = recipe["version"].toString();
+                    m_historyRecipe->addItem(recipe["name"].toString() + " · " + version, version);
+                }
+                if (!selected.isEmpty() && m_historyRecipe->findData(selected) < 0)
+                    m_historyRecipe->addItem(selected, selected);
+                m_historyRecipe->setCurrentIndex(qMax(0, m_historyRecipe->findData(selected)));
             });
     connect(m_controller, &WorkbenchController::ready, this,
             [this](bool ok)
@@ -131,9 +145,9 @@ HistoryDialog::HistoryDialog(WorkbenchController *controller, QWidget *parent)
                 m_query->setEnabled(ok && !m_historyBusy);
                 m_older->setEnabled(ok && !m_historyBusy && m_hasOlder &&
                                     historyFilter() == m_queryFilter);
-                m_exportFailedSns->setEnabled(ok && !m_failedSnsBusy);
                 showHistorySelection();
             });
+    m_controller->requestRecipes();
 }
 
 void HistoryDialog::buildUi()
@@ -160,7 +174,7 @@ void HistoryDialog::buildUi()
     m_older->setEnabled(false);
     filterLayout->addWidget(m_older);
     historyLayout->addLayout(filterLayout);
-    // conditions 横向排列日期、工位和判定筛选条件。
+    // 日期和业务条件分行，避免窄屏下配方选择挤压日期输入。
     auto *conditions = new QHBoxLayout;
     conditions->setSpacing(6);
     m_historyFromEnabled = new QCheckBox(QStringLiteral("开始日期"), historyPage);
@@ -181,19 +195,34 @@ void HistoryDialog::buildUi()
     m_historyToDate->setCalendarPopup(true);
     m_historyToDate->setEnabled(false);
     conditions->addWidget(m_historyToDate);
+    conditions->addStretch();
+    historyLayout->addLayout(conditions);
+    auto *businessConditions = new QHBoxLayout;
+    businessConditions->setSpacing(6);
     m_historyStation = new QComboBox(historyPage);
     m_historyStation->setObjectName("historyStationFilter");
     m_historyStation->addItem(QStringLiteral("全部工位"), 0);
     for (int station = 1; station <= 4; ++station)
         m_historyStation->addItem(QStringLiteral("工位 %1").arg(station), station);
-    conditions->addWidget(m_historyStation);
+    businessConditions->addWidget(m_historyStation);
     m_historyVerdict = new QComboBox(historyPage);
     m_historyVerdict->setObjectName("historyVerdictFilter");
     m_historyVerdict->addItem(QStringLiteral("全部判定"), QString{});
-    for (const auto *verdict : {"PASS", "FAIL", "UNKNOWN"})
-        m_historyVerdict->addItem(QString::fromLatin1(verdict), QString::fromLatin1(verdict));
-    conditions->addWidget(m_historyVerdict);
-    historyLayout->addLayout(conditions);
+    for (const auto &choice : QList<QPair<QString, QString>>{
+             {QStringLiteral("合格（PASS）"), "PASS"},
+             {QStringLiteral("不合格（FAIL）"), "FAIL"},
+             {QStringLiteral("取消（CANCELLED）"), "CANCELLED"},
+             {QStringLiteral("未知（UNKNOWN）"), "UNKNOWN"},
+             {QStringLiteral("待判定（PENDING）"), "PENDING"}})
+        m_historyVerdict->addItem(choice.first, choice.second);
+    businessConditions->addWidget(m_historyVerdict);
+    m_historyRecipe = new QComboBox(historyPage);
+    m_historyRecipe->setObjectName("historyRecipeFilter");
+    m_historyRecipe->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_historyRecipe->setMinimumContentsLength(18);
+    m_historyRecipe->addItem(QStringLiteral("全部配方"), QString{});
+    businessConditions->addWidget(m_historyRecipe, 1);
+    historyLayout->addLayout(businessConditions);
     connect(m_historyFromEnabled, &QCheckBox::toggled, m_historyFromDate, &QWidget::setEnabled);
     connect(m_historyToEnabled, &QCheckBox::toggled, m_historyToDate, &QWidget::setEnabled);
     connect(m_historyFromEnabled, &QCheckBox::toggled, this, &HistoryDialog::historyFilterChanged);
@@ -204,17 +233,20 @@ void HistoryDialog::buildUi()
             &HistoryDialog::historyFilterChanged);
     connect(m_historyVerdict, &QComboBox::currentIndexChanged, this,
             &HistoryDialog::historyFilterChanged);
+    connect(m_historyRecipe, &QComboBox::currentIndexChanged, this,
+            &HistoryDialog::historyFilterChanged);
     connect(m_historyFilter, &QLineEdit::textChanged, this, &HistoryDialog::historyFilterChanged);
-    // exportLayout 横向排列两种历史导出按钮。
+    // 统一导出全部匹配记录，选择不合格即包含原异常 SN 导出场景。
     auto *exportLayout = new QHBoxLayout;
-    m_export = new QPushButton(QStringLiteral("导出本次报告"), historyPage);
+    m_export = new QPushButton(QStringLiteral("按条件筛选并导出"), historyPage);
     m_export->setObjectName("exportReportButton");
     m_export->setEnabled(false);
+    m_export->setToolTip(QStringLiteral("以当前全部筛选条件导出所有匹配测试，不限当前页或所选行。"
+                                       "总不合格率为 FAIL/(PASS+FAIL)，项目不合格率按实测数计算。"));
     exportLayout->addWidget(m_export);
-    m_exportFailedSns = new QPushButton(QStringLiteral("导出异常 SN"), historyPage);
-    m_exportFailedSns->setObjectName("exportFailedSnsButton");
-    m_exportFailedSns->setEnabled(false);
-    exportLayout->addWidget(m_exportFailedSns);
+    auto *exportScope = label(QStringLiteral("导出全部匹配测试、项目明细及不合格统计（不限当前页）"), historyPage);
+    exportScope->setWordWrap(true);
+    exportLayout->addWidget(exportScope, 1);
     exportLayout->addStretch();
     historyLayout->addLayout(exportLayout);
     m_historySummary = label(QStringLiteral("0 条"));
@@ -266,8 +298,7 @@ void HistoryDialog::buildUi()
     connect(m_query, &QPushButton::clicked, this, [this] { queryHistory(false); });
     // 点击更早记录时沿当前查询游标翻页。
     connect(m_older, &QPushButton::clicked, this, [this] { queryHistory(true); });
-    connect(m_export, &QPushButton::clicked, this, &HistoryDialog::exportSelectedReport);
-    connect(m_exportFailedSns, &QPushButton::clicked, this, &HistoryDialog::exportFailedSns);
+    connect(m_export, &QPushButton::clicked, this, &HistoryDialog::exportFilteredCsv);
     connect(m_historyFilter, &QLineEdit::returnPressed, this,
             // 历史 SN 输入框回车时重新查询最新记录。
             [this]
@@ -288,7 +319,7 @@ void HistoryDialog::showHistorySelection()
     // row 为当前选中的历史记录及其步骤详情。
     const auto row =
         m_history->recordAt(m_historyProxy->mapToSource(m_historyView->currentIndex()).row());
-    m_export->setEnabled(m_backendReady && !m_reportBusy && !row["runId"].toString().isEmpty());
+    m_export->setEnabled(m_backendReady && !m_exportBusy);
     if (row.isEmpty())
     {
         m_historySteps->setSteps({});
@@ -342,6 +373,7 @@ HistoryFilter HistoryDialog::historyFilter() const
     filter.sn = m_historyFilter->text().trimmed();
     filter.stationId = m_historyStation->currentData().toInt();
     filter.verdict = m_historyVerdict->currentData().toString();
+    filter.recipeVersion = m_historyRecipe->currentData().toString();
     if (m_historyFromEnabled->isChecked())
         filter.startDate = m_historyFromDate->date();
     if (m_historyToEnabled->isChecked())
@@ -355,50 +387,42 @@ void HistoryDialog::historyFilterChanged()
     m_older->setEnabled(false);
     m_historySummary->setText(QStringLiteral("筛选已更改"));
 }
-void HistoryDialog::exportSelectedReport()
+void HistoryDialog::exportFilteredCsv()
 {
-    if (!m_export->isEnabled() || m_reportBusy)
+    if (!m_backendReady || m_exportBusy)
         return;
-    // row 保存打开文件对话框前选中的历史记录。
-    // Capture the selected identity before the path dialog; incoming rows may refresh meanwhile.
-    const auto row =
-        m_history->recordAt(m_historyProxy->mapToSource(m_historyView->currentIndex()).row());
-    // runId 固定本次导出对应的测试编号。
-    const auto runId = row["runId"].toString();
-    if (runId.isEmpty())
+    // 文件对话框会运行嵌套事件循环，先固定本次条件并锁住重复提交。
+    const auto filter = historyFilter();
+    if (filter.startDate.isValid() && filter.endDate.isValid() && filter.startDate > filter.endDate)
+    {
+        m_status->setText(QStringLiteral("开始日期不能晚于结束日期"));
         return;
-    // dialog 用于选择本次 HTML 报告的保存位置。
-    QFileDialog dialog(this, QStringLiteral("导出所选测试报告"));
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setFileMode(QFileDialog::AnyFile);
-    dialog.setNameFilter(QStringLiteral("HTML 测试报告 (*.html *.htm)"));
-    dialog.setDefaultSuffix("html");
-    dialog.selectFile(QStringLiteral("测试报告-%1.html").arg(runId));
-    // Let the dialog resolve the suffix before its normal overwrite confirmation.
-    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
-        return;
-    // path 为确认后报告实际保存到的文件路径。
-    const auto path = dialog.selectedFiles().first();
-    m_reportBusy = true;
+    }
+    m_exportBusy = true;
     m_export->setEnabled(false);
-    m_controller->exportReport(runId, path);
-}
-
-void HistoryDialog::exportFailedSns()
-{
-    if (!m_backendReady || m_failedSnsBusy)
-        return;
-    // dialog 用于选择全历史异常 SN 清单的 CSV 保存位置。
-    QFileDialog dialog(this, QStringLiteral("导出异常 SN"));
+    QFileDialog dialog(this, QStringLiteral("按条件筛选并导出 CSV"));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setFileMode(QFileDialog::AnyFile);
-    dialog.setNameFilter(QStringLiteral("CSV 清单 (*.csv)"));
+    dialog.setNameFilter(QStringLiteral("CSV 测试记录 (*.csv)"));
     dialog.setDefaultSuffix("csv");
-    dialog.selectFile(QStringLiteral("异常产品SN.csv"));
+    dialog.selectFile(QStringLiteral("测试记录-%1.csv").arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")));
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+    {
+        m_exportBusy = false;
+        showHistorySelection();
         return;
-    m_failedSnsBusy = true;
-    m_exportFailedSns->setText(QStringLiteral("导出中…"));
-    m_exportFailedSns->setEnabled(false);
-    m_controller->exportFailedSns(dialog.selectedFiles().first());
+    }
+    m_exportPath = dialog.selectedFiles().first();
+    if (!m_exportPath.endsWith(".csv", Qt::CaseInsensitive))
+    {
+        // 不在文件对话框确认后另改目标名，确保覆盖确认对应真正写入的文件。
+        m_exportBusy = false;
+        m_exportPath.clear();
+        m_status->setText(QStringLiteral("仅支持 CSV 文件，请使用 .csv 扩展名。"));
+        showHistorySelection();
+        return;
+    }
+    m_export->setText(QStringLiteral("导出中…"));
+    m_status->setText(QStringLiteral("正在导出全部匹配测试及统计…"));
+    m_controller->exportFilteredCsv(filter, m_exportPath);
 }

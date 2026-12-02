@@ -138,8 +138,9 @@ bool normalizeEndpoints(QList<StationEndpoint> *endpoints, QString *error)
     }
     return true;
 }
-} // namespace
+}
 
+// 读工位连接配置
 QList<StationEndpoint>
 RuntimeConfiguration::loadStationEndpoints(const QString &directory,
                                            const QList<StationEndpoint> &fallback, QString *error)

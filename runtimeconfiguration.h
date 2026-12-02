@@ -28,4 +28,4 @@ QString resolveDataDirectory(const QString &directory, QString *error);
 // 为下次启动保存恢复后的数据目录，原库文件完整保留。
 bool activateDataDirectory(const QString &directory, const QString &restoredDirectory,
                            QString *error);
-} // namespace RuntimeConfiguration
+}

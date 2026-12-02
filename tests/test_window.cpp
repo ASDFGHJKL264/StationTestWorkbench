@@ -6,12 +6,14 @@
 #include "maintenancedialog.h"
 #include "stationconfigurationdialog.h"
 #include "recipeeditordialog.h"
+#include "runtimeconfiguration.h"
 #include <QAction>
 #include <QSpinBox>
 #include <QFileInfo>
 #include <QDialog>
 #include <QMessageBox>
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QLineEdit>
 #include <QPushButton>
@@ -234,6 +236,79 @@ class WindowTests final : public QObject
         QCOMPARE(openWindow(window, "openMaintenanceAction", "maintenanceDialog"), dialog);
         QVERIFY(password->text().isEmpty());
         QVERIFY(confirm->text().isEmpty());
+    }
+
+    // 验证维护刷新保留超时草稿，保存后重新跟随后台配置。
+    void maintenanceRefreshPreservesTimeoutDraftUntilSaved()
+    {
+        // 隔离本次界面操作产生的配置及管理员凭据。
+        QTemporaryDir directory;
+        // 使用真实主窗口及后台，避免依赖网络工位和固定端口。
+        MainWindow window(directory.path(), {});
+        window.show();
+        // 等待后台初始化后再进入维护业务。
+        auto *query = window.findChild<QPushButton *>("queryHistoryButton");
+        QVERIFY(query);
+        QTRY_VERIFY(query->isEnabled());
+        // 从真实入口打开维护中心。
+        auto *dialog = openWindow(window, "openMaintenanceAction", "maintenanceDialog");
+        QVERIFY(dialog);
+        // 读取首次设置管理员所需的界面控件。
+        auto *user = dialog->findChild<QLineEdit *>("adminUserInput");
+        // 填写本次隔离会话的密码。
+        auto *password = dialog->findChild<QLineEdit *>("adminPasswordInput");
+        // 确认首次设置的密码。
+        auto *confirmation = dialog->findChild<QLineEdit *>("adminConfirmInput");
+        // 使用真实按钮完成管理员设置。
+        auto *setup = dialog->findChild<QPushButton *>("adminSetupButton");
+        QVERIFY(user && password && confirmation && setup);
+        user->setText("timeout-editor");
+        password->setText("TimeoutDraft#2026");
+        confirmation->setText("TimeoutDraft#2026");
+        // 用后台回报确认每次刷新确实完成，不依赖固定等待时间。
+        QSignalSpy overview(window.controller(), &WorkbenchController::maintenanceReady);
+        QTest::mouseClick(setup, Qt::LeftButton);
+        QTRY_VERIFY(window.controller()->adminAuthorized());
+        QTRY_VERIFY(!overview.isEmpty());
+        // 从维护中心打开真实超时设置窗口。
+        auto *navigation = dialog->findChild<QPushButton *>("openTimeoutSettingsButton");
+        // 定位整轮时限输入控件。
+        auto *run = dialog->findChild<QSpinBox *>("runTimeoutSeconds");
+        // 定位单步时限输入控件。
+        auto *step = dialog->findChild<QSpinBox *>("stepTimeoutSeconds");
+        // 定位实际保存入口。
+        auto *save = dialog->findChild<QPushButton *>("saveTimeoutsButton");
+        QVERIFY(navigation && run && step && save);
+        QTest::mouseClick(navigation, Qt::LeftButton);
+        QTRY_VERIFY(run->isVisible());
+        QCOMPARE(run->value(), 120);
+        QCOMPARE(step->value(), 30);
+        run->setValue(180);
+        step->setValue(45);
+        overview.clear();
+        window.controller()->refreshMaintenance();
+        QTRY_VERIFY(!overview.isEmpty());
+        QCOMPARE(overview.last().at(0).toJsonObject().value("runTimeoutSeconds").toInt(), 120);
+        QCOMPARE(overview.last().at(0).toJsonObject().value("stepTimeoutSeconds").toInt(), 30);
+        QCOMPARE(run->value(), 180);
+        QCOMPARE(step->value(), 45);
+
+        overview.clear();
+        QTest::mouseClick(save, Qt::LeftButton);
+        QTRY_VERIFY(!overview.isEmpty() &&
+                    overview.last().at(0).toJsonObject().value("runTimeoutSeconds").toInt() == 180);
+        // 独立读取实际配置，确认保存的是操作员草稿而非旧快照。
+        QString error;
+        // 保存后重新读取磁盘上的超时规则。
+        const auto saved = RuntimeConfiguration::loadLimits(directory.path(), &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(saved.runSeconds, 180);
+        QCOMPARE(saved.stepSeconds, 45);
+
+        // 已保存的窗口恢复跟随后台；后续配置变化应正常同步显示。
+        window.controller()->setExecutionTimeouts(240, 60);
+        QTRY_COMPARE(run->value(), 240);
+        QTRY_COMPARE(step->value(), 60);
     }
 
     // 验证工具窗口独立复用，主窗口关闭时同步关闭各子窗口。
@@ -766,45 +841,45 @@ class WindowTests final : public QObject
         QVERIFY(!reconcile->isEnabled());
         window.close();
     }
-    // 验证异常 SN 导出覆盖全部历史，并支持取消文件选择。
-    void failedSnExportButtonUsesWholeHistoryAndCanBeCancelled()
+    // 验证组合条件导出全部匹配测试，独立于分页、选择及文件对话框期间的界面变化。
+    void filteredCsvExportCombinesConditionsAndCanBeCancelled()
     {
-        // 隔离本次验证的数据库、日志和工位状态。
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        // 指定工作台验证使用的独立数据目录。
         const auto clientDirectory = directory.filePath("client");
+        const auto recipe = Domain::defaultRecipe();
+        auto otherRecipe = recipe;
+        otherRecipe["version"] = "other-v1";
+        otherRecipe["name"] = QStringLiteral("另一配方");
         {
-            // 准备本次窗口查询和导出所需的数据库记录。
             Repository repository;
             repository.initialize(clientDirectory + "/data/workbench.db");
-            // 记录测试预约结果，saved 记录终态归档结果。
-            QSignalSpy reserved(&repository, &Repository::runReserved),
+            QSignalSpy published(&repository, &Repository::recipePublishFinished),
+                reserved(&repository, &Repository::runReserved),
                 saved(&repository, &Repository::resultSaved);
-            // 准备填充窗口测试数据库的默认配方。
-            const auto recipe = Domain::defaultRecipe();
-            for (const auto &sn : {QString("FAILED-SN"), QString("PASS-ONLY")})
+            repository.publishRecipe(otherRecipe);
+            QVERIFY(published.last()[1].toBool());
+            for (int index = 0; index < 106; ++index)
             {
-                // 保存本次验证使用的测试身份和配方请求。
-                QJsonObject run{{"runId", sn},
-                                {"stationId", 1},
-                                {"sn", sn},
-                                {"recipeVersion", recipe["version"]},
-                                {"recipe", recipe}};
+                const bool matching = index < 103;
+                const auto selectedRecipe = index == 105 ? otherRecipe : recipe;
+                const auto sn = matching ? QString("MATCH-%1").arg(index, 3, 10, QChar('0'))
+                                         : QString("EXCLUDED-%1").arg(index);
+                const QJsonObject run{{"runId", QString("csv-run-%1").arg(index)},
+                                      {"stationId", index == 103 ? 1 : 2},
+                                      {"sn", sn},
+                                      {"recipeVersion", selectedRecipe["version"]},
+                                      {"recipe", selectedRecipe}};
                 repository.reserveRun(run);
                 QVERIFY(reserved.last()[1].toBool());
-                // 收集本次构造终态的实测步骤。
                 QJsonArray steps;
-                for (const auto &value : recipe["steps"].toArray())
+                for (const auto &value : selectedRecipe["steps"].toArray())
                 {
-                    // 读取当前步骤的限值和标称值以构造测量结果。
                     const auto rule = value.toObject();
-                    steps.append(
-                        QJsonObject{{"stepId", rule["id"]},
-                                    {"value", sn == "FAILED-SN" ? rule["max"].toDouble() + 1
-                                                                : rule["nominal"].toDouble()}});
+                    steps.append(QJsonObject{{"stepId", rule["id"]},
+                                              {"value", index == 104 ? rule["nominal"].toDouble()
+                                                                      : rule["max"].toDouble() + 1}});
                 }
-                // 构造用于写入测试数据库的终态结果。
                 auto result = run;
                 result["outcome"] = "completed";
                 result["steps"] = steps;
@@ -812,90 +887,92 @@ class WindowTests final : public QObject
                 QVERIFY(saved.last()[1].toBool());
             }
         }
-        // 提供本次验证操作和观察的图形窗口。
         MainWindow window(clientDirectory, {});
-        // 操作全部历史异常 SN 的导出按钮。
-        auto *button = window.findChild<QPushButton *>("exportFailedSnsButton");
-        // 输入历史记录的完整 SN 筛选条件。
-        auto *filter = window.findChild<QLineEdit *>("historyFilter");
-        // 操作历史记录查询并观察后台就绪状态。
+        auto *button = window.findChild<QPushButton *>("exportReportButton");
         auto *query = window.findChild<QPushButton *>("queryHistoryButton");
-        // 观察历史结果表的行数、产品序列号和主题显示。
+        auto *older = window.findChild<QPushButton *>("olderHistoryButton");
         auto *history = window.findChild<QTableView *>("historyView");
-        QVERIFY(button && filter && query && history);
+        auto *station = window.findChild<QComboBox *>("historyStationFilter");
+        auto *verdict = window.findChild<QComboBox *>("historyVerdictFilter");
+        auto *recipeFilter = window.findChild<QComboBox *>("historyRecipeFilter");
+        QVERIFY(button && query && older && history && station && verdict && recipeFilter);
+        QVERIFY(!window.findChild<QPushButton *>("exportFailedSnsButton"));
+        QCOMPARE(button->text(), QStringLiteral("按条件筛选并导出"));
         QVERIFY(!button->isEnabled());
         window.show();
-        QVERIFY(openWindow(window, "openHistoryAction", "historyDialog"));
+        auto *historyDialog = openWindow(window, "openHistoryAction", "historyDialog");
+        QVERIFY(historyDialog);
         QTRY_VERIFY(button->isEnabled() && query->isEnabled());
-        filter->setText("PASS-ONLY");
+        QTRY_VERIFY(recipeFilter->findData("other-v1") >= 0);
+        station->setCurrentIndex(station->findData(2));
+        verdict->setCurrentIndex(verdict->findData("FAIL"));
+        recipeFilter->setCurrentIndex(recipeFilter->findData(recipe["version"].toString()));
         QTest::mouseClick(query, Qt::LeftButton);
-        QTRY_COMPARE(history->model()->rowCount(), 1);
-        QCOMPARE(history->model()->index(0, 2).data().toString(), "PASS-ONLY");
-        // 选择历史记录筛选使用的工位条件。
-        auto *station = window.findChild<QComboBox *>("historyStationFilter");
-        // 选择历史记录筛选使用的质量判定。
-        auto *verdict = window.findChild<QComboBox *>("historyVerdictFilter");
-        // 控制是否启用历史起始日期限制。
-        auto *fromEnabled = window.findChild<QCheckBox *>("historyFromEnabled");
-        // 设置历史查询包含的本地起始日期。
-        auto *from = window.findChild<QDateEdit *>("historyFromDate");
-        QVERIFY(station && verdict && fromEnabled && from);
-        station->setCurrentIndex(station->findData(4));
-        verdict->setCurrentIndex(verdict->findData("UNKNOWN"));
-        from->setDate(QDate::currentDate().addDays(1));
-        fromEnabled->setChecked(true);
-        QTest::mouseClick(query, Qt::LeftButton);
-        QTRY_COMPARE(history->model()->rowCount(), 0);
         QTRY_VERIFY(query->isEnabled());
-        // 记录异常 SN 清单导出的完成状态和数量。
-        QSignalSpy exported(window.controller(), &WorkbenchController::failedSnsExported);
-        // 指定本次异常 SN 清单的 CSV 输出路径。
-        const auto output = directory.filePath("failed-sns.csv");
-        // 在文件选择超时时自动关闭对话框，避免验证挂起。
+        QCOMPARE(history->model()->rowCount(), 100);
+        QTRY_VERIFY(older->isEnabled());
+        QTest::mouseClick(older, Qt::LeftButton);
+        QTRY_COMPARE(history->model()->rowCount(), 3);
+        QTRY_VERIFY(query->isEnabled());
+        QVERIFY(saveWindowEvidence(historyDialog, "history-csv-filters.png"));
+        historyDialog->resize(860, 650);
+        QCoreApplication::processEvents();
+        QVERIFY(saveWindowEvidence(historyDialog, "history-csv-filters-860.png"));
+        historyDialog->resize(1080, 740);
+
+        QSignalSpy exported(window.controller(), &WorkbenchController::historyCsvExported);
+        const auto output = directory.filePath("filtered-tests.csv");
         QTimer dialogTimeout;
         dialogTimeout.setSingleShot(true);
-        // 超时后拒绝文件对话框，避免导出验证挂起。
         connect(&dialogTimeout, &QTimer::timeout, &window,
                 [&window]
                 {
-                    // 定位当前文件对话框，以模拟选择或取消。
                     if (auto *dialog = window.findChild<QFileDialog *>())
                         dialog->reject();
                 });
-        // 记录是否已在文件对话框中模拟选择导出路径。
-        bool selected = false;
-        // 在文件对话框打开后模拟选择路径或取消操作。
+        bool selected = false, csvOnly = false, submissionBlocked = false;
         QTimer::singleShot(0, &window,
                            [&]
                            {
-                               // 定位当前文件对话框，以模拟选择或取消。
                                if (auto *dialog = window.findChild<QFileDialog *>())
                                {
                                    selected = true;
-                                   dialog->selectFile(output);
+                                   csvOnly = dialog->defaultSuffix() == "csv" &&
+                                             dialog->nameFilters().size() == 1 &&
+                                             dialog->nameFilters().first().contains("*.csv") &&
+                                             !dialog->nameFilters().first().contains("html");
+                                   submissionBlocked = !button->isEnabled();
+                                   // 模拟嵌套事件循环中的界面变化，导出仍须使用点击时的条件。
+                                   station->setCurrentIndex(station->findData(1));
+                                   verdict->setCurrentIndex(verdict->findData("PASS"));
+                                   recipeFilter->setCurrentIndex(recipeFilter->findData("other-v1"));
+                                   dialog->selectFile(directory.filePath("filtered-tests"));
                                    QMetaObject::invokeMethod(dialog, "accept");
                                }
                            });
         dialogTimeout.start(3000);
         QTest::mouseClick(button, Qt::LeftButton);
         dialogTimeout.stop();
-        QVERIFY(selected);
+        QVERIFY(selected && csvOnly && submissionBlocked);
         QTRY_COMPARE(exported.size(), 1);
         QVERIFY(exported.last()[1].toBool());
-        QCOMPARE(exported.last()[2].toLongLong(), 1);
-        QVERIFY(button->isEnabled());
-        // 读写本次验证所需的临时文件。
+        QCOMPARE(exported.last()[0].toString(), output);
+        QCOMPARE(exported.last()[2].toLongLong(), 103);
+        QTRY_VERIFY(button->isEnabled());
+        QCOMPARE(button->text(), QStringLiteral("按条件筛选并导出"));
         QFile file(output);
         QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(file.readAll(), QByteArray("\xEF\xBB\xBF"
-                                            "SN\r\n\"FAILED-SN\"\r\n"));
-        // 记录是否已模拟取消文件选择操作。
+        const auto bytes = file.readAll();
+        QVERIFY(bytes.startsWith(QByteArray("\xEF\xBB\xBF")));
+        QVERIFY(bytes.contains("MATCH-000") && bytes.contains("MATCH-102"));
+        QVERIFY(!bytes.contains("EXCLUDED-"));
+        QVERIFY(bytes.contains("\r\n"));
+        QVERIFY(window.findChild<QLabel *>("historyStatus")->text().contains("103"));
+
         bool cancelled = false;
-        // 在文件对话框打开后模拟选择路径或取消操作。
         QTimer::singleShot(0, &window,
                            [&]
                            {
-                               // 定位当前文件对话框，以模拟选择或取消。
                                if (auto *dialog = window.findChild<QFileDialog *>())
                                {
                                    cancelled = true;
@@ -908,6 +985,56 @@ class WindowTests final : public QObject
         QVERIFY(cancelled);
         QCOMPARE(exported.size(), 1);
         QVERIFY(button->isEnabled());
+
+        // 即使当前查询无行可选，仍允许导出空明细和零统计。
+        QTest::mouseClick(query, Qt::LeftButton);
+        QTRY_VERIFY(query->isEnabled());
+        QCOMPARE(history->model()->rowCount(), 0);
+        QVERIFY(button->isEnabled());
+        bool emptySelected = false;
+        const auto emptyOutput = directory.filePath("empty.csv");
+        QTimer::singleShot(0, &window,
+                           [&]
+                           {
+                               if (auto *dialog = window.findChild<QFileDialog *>())
+                               {
+                                   emptySelected = true;
+                                   dialog->selectFile(emptyOutput);
+                                   QMetaObject::invokeMethod(dialog, "accept");
+                               }
+                           });
+        dialogTimeout.start(3000);
+        QTest::mouseClick(button, Qt::LeftButton);
+        dialogTimeout.stop();
+        QVERIFY(emptySelected);
+        QTRY_COMPARE(exported.size(), 2);
+        QVERIFY(exported.last()[1].toBool());
+        QCOMPARE(exported.last()[2].toLongLong(), 0);
+        QVERIFY(QFileInfo::exists(emptyOutput));
+        QVERIFY(button->isEnabled());
+
+        // 手工输入其它扩展名也不能绕过 CSV 限制或覆盖对应文件。
+        const auto invalidOutput = directory.filePath("not-a-csv.html");
+        bool invalidSelected = false;
+        QTimer::singleShot(0, &window,
+                           [&]
+                           {
+                               if (auto *dialog = window.findChild<QFileDialog *>())
+                               {
+                                   invalidSelected = true;
+                                   dialog->selectFile(invalidOutput);
+                                   QMetaObject::invokeMethod(dialog, "accept");
+                               }
+                           });
+        dialogTimeout.start(3000);
+        QTest::mouseClick(button, Qt::LeftButton);
+        dialogTimeout.stop();
+        QVERIFY(invalidSelected);
+        QCOMPARE(exported.size(), 2);
+        QVERIFY(!QFileInfo::exists(invalidOutput));
+        QVERIFY(!QFileInfo::exists(invalidOutput + ".csv"));
+        QVERIFY(button->isEnabled());
+        QVERIFY(window.findChild<QLabel *>("historyStatus")->text().contains("CSV"));
         window.close();
     }
 };

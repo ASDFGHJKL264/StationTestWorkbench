@@ -6,7 +6,9 @@
 #include "recipeeditordialog.h"
 #include "runtimeconfiguration.h"
 #include "workbenchcontroller.h"
-#include "models.h"
+#include "stationmodel.h"
+#include "stepmodel.h"
+#include "qualitydelegate.h"
 #include "toolstyle.h"
 #include <QAbstractItemView>
 #include <QAction>
@@ -63,8 +65,9 @@ void openWindow(QDialog *window)
     window->raise();
     window->activateWindow();
 }
-} // namespace
+}
 
+// 创建测试主窗口，共用 dataDirectory 数据…
 MainWindow::MainWindow(const QString &dataDirectory, const QList<StationEndpoint> &endpoints,
                        QWidget *parent)
     : QMainWindow(parent), m_controller(new WorkbenchController(this)),
@@ -178,6 +181,7 @@ MainWindow::MainWindow(const QString &dataDirectory, const QList<StationEndpoint
     }
 }
 
+// 停止唯一后台控制器并回收各业务窗口
 MainWindow::~MainWindow()
 {
     disconnect(m_controller, nullptr, this, nullptr);
@@ -246,7 +250,6 @@ void MainWindow::buildNavigation()
 
 void MainWindow::buildUi()
 {
-    // Resolve all roles locally so a later system palette change cannot recolor text alone.
     setPalette(ToolStyle::lightPalette());
     setStyleSheet(ToolStyle::stylesheet() +
                   QStringLiteral("QDateEdit { min-height:23px; color:#222222; background:white; }"
@@ -372,7 +375,6 @@ void MainWindow::buildUi()
                     return;
                 m_controller->startTest(selectedStationId(), m_snInput->text(),
                                         m_recipe->currentData().toString());
-                // Admission is decided by the engine after durable reservation, not by this click.
                 m_start->setEnabled(false);
             });
     connect(m_cancel, &QPushButton::clicked, this,

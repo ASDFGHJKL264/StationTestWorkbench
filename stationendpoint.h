@@ -2,7 +2,6 @@
 #include <QString>
 #include <QtGlobal>
 
-// Connection settings shared by the test engine and application entry point.
 struct StationEndpoint
 {
     // 标识该连接对应的业务工位。

@@ -238,3 +238,25 @@ Repository及Controller增加与完整配方请求对应的发布结果回报，
 相关DomainTests 7项、RepositoryTests 28项、WindowTests 14项、RecipeEditorTests 7项、WindowSimulatorTests 5项，共61项检查最终通过，0失败、0跳过。覆盖实际发布后数据库重开读取、不可变版本、独立连接提交可见性、延迟外键导致提交失败、写锁和重试、草稿保护、步骤边界和顺序、JSON精度往返及无效文件/导出失败保护。首轮确认框测试修正为点击真实按钮后通过，实际产品的确认逻辑保持原样。
 
 实际Windows平台另有14项界面检查通过，核对配方窗口、主窗入口、隐藏重开、退出确认及深浅主题切换。截图和原始记录位于本机 build/v050-windows/，文档预览同步更新。既有源码注释修改保留在工作区，本次发布仅包含功能差异，并使用独立干净源码检出构建；未重测历史性能基准。
+
+## 按业务职责拆分（2026-12-01）
+
+数据库操作拆为 RecipeStore、RunStore、HistoryStore、MaintenanceStore，复用 Repository 的唯一连接、事务队列及线程。维护子窗口分别拥有备份恢复、超时、异常和操作记录类；模型各自归入同名文件。测试引擎按消息路由、执行、异常恢复划分实现，并提取 ExecutionTiming。控制器保留统一线程协调入口，其方法与连接初始化按业务分文件。接口、数据库模式、窗口控件名及现有功能保持。
+
+按修改前文件计算并复核 SHA256，adminaccess.cpp、asyncfilelogger.cpp、databasemaintenance.cpp、domain.cpp 内容完全一致。原有用户注释保留。新增维护窗口回归：编辑超时后，后台刷新保留未保存草稿；保存后重新跟随后台设置。
+
+build/quality 完整构建通过；包含独立模拟器联调的 16 组 CTest 全部通过，0 失败。WorkflowTests 连续归档 100 轮通过，覆盖超时、断线核对、重复终态及人工处置。最终模型头文件整理后，再次构建并运行 ModelTests、WindowTests，两组通过。本轮未重新测量性能基准。
+
+测试使用项目内隔离 TEMP/TMP；真实 TCP 回归在允许本机回环通信的环境执行。沙箱中的默认临时目录原子文件提交及回环连接限制导致首轮环境性失败，换隔离临时目录并在沙箱外执行相同测试后通过。完整汇总位于本机 build/quality/refactor-tests.xml。
+
+## 历史组合筛选与统一 CSV 导出（2026-12-03）
+
+历史窗口移除独立的“导出异常SN”，原报告入口统一为“按条件筛选并导出”。完整SN、本地日期、工位、配方版本、质量判定取交集；只输出CSV，导出全部匹配测试，不受当前页或选中行限制。文件包含逐项明细，末尾统计测试条数、不合格个数、不合格率，以及按配方版本区分的各项目统计。同一SN复测分别计数，缺测不补值；整体分母为PASS+FAIL，项目分母为已归档的实际测量次数，零分母显示N/A。
+
+独立构建目录 `build/history-csv/` 完整编译通过。最终16组CTest均通过，包含14组QtTest与2组PowerShell检查，WorkflowTests连续归档100轮通过。首轮CSV用例暴露测试解析器将20列补齐的分区行误认为数据，修正解析器后RepositoryTests 28项通过；四组真实TCP测试在沙箱中无法握手，在允许本机回环的环境补跑相同测试后全部通过（50.57秒）。初次报告、存储复验、TCP复验分别保存在 `csv-test-results.xml`、`csv-repository-results.xml`、`csv-integration-results.xml`，最终按测试名汇总为 `csv-final-validation.json`。没有修改网络业务来绕过测试。
+
+新增回归覆盖：105条以上记录全量导出、多条件交集、不同配方限值隔离、同SN复测、PASS/FAIL/取消/未知/待判定统计、未执行步骤、零分母、中文及引号/逗号/换行转义、公式样式文本、空结果、错误参数、文件与SQL失败保留原输出。窗口验证103条匹配记录在末页3条时仍导出103条；取消文件选择、无选中行导出、非CSV后缀拒绝，以及文件对话框期间筛选变化不影响已捕获条件。
+
+实际Windows平台另通过历史导出的3项检查，检查860逻辑像素宽度下筛选及按钮布局；截图位于 `build/history-csv/evidence/windows/`，同步更新 `docs/history-preview.png`。实际CSV样例 `build/history-csv/evidence/history-export-example.csv` 独立解析后确认：17条项目明细对应6次测试，PASS 1、FAIL 2、取消1、未知1、待判定1，整体不合格率2/3=66.67%，项目统计与明细一致。
+
+项目默认启动入口使用的 `build/quality/StationTestWorkbench.exe` 已重新编译，并通过隔离数据目录启动检查，正常退出0。本轮不更改用户实际数据库或桌面便携安装，不重新测量历史性能基准。

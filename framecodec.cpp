@@ -21,7 +21,7 @@ quint16 crc16(const char *bytes, qsizetype count)
     }
     return crc;
 }
-} // namespace
+}
 namespace Wire
 {
 QByteArray encode(const QJsonObject &object)
@@ -48,7 +48,6 @@ QList<QJsonObject> Parser::append(const QByteArray &bytes)
 {
     // 收集本次追加字节后解析出的完整业务报文。
     QList<QJsonObject> objects;
-    // Parsing in bounded slices also handles a caller delivering a huge coalesced read.
     for (qsizetype pos = 0; pos < bytes.size(); pos += 16384)
     {
         m_buffer.append(bytes.constData() + pos, qMin<qsizetype>(16384, bytes.size() - pos));
@@ -71,7 +70,6 @@ void Parser::consume(QList<QJsonObject> &objects)
         if (magic < 0)
         {
             // 保留最多三个尾部字节，以等待可能被拆开的帧头。
-            // Keep the possible start of a split magic word.
             const auto keep = qMin<qsizetype>(3, m_buffer.size());
             if (m_buffer.size() > keep)
                 m_error = QStringLiteral("discarded bytes before frame magic");
@@ -129,4 +127,4 @@ void Parser::reset()
     m_buffer.clear();
     m_error.clear();
 }
-} // namespace Wire
+}

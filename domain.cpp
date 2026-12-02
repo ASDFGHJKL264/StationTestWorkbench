@@ -28,7 +28,7 @@ bool number(const QJsonValue &v)
 {
     return v.isDouble() && std::isfinite(v.toDouble());
 }
-} // namespace
+}
 
 QJsonObject Domain::defaultRecipe()
 {

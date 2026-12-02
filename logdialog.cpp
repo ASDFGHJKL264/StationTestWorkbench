@@ -1,5 +1,5 @@
 #include "logdialog.h"
-#include "models.h"
+#include "boundedlogmodel.h"
 #include "toolstyle.h"
 #include "workbenchcontroller.h"
 #include <QGuiApplication>
@@ -10,6 +10,7 @@
 #include <QScrollBar>
 #include <QVBoxLayout>
 
+// 在共享控制器初始化前建立日志缓存，隐藏窗口也继续收集
 LogDialog::LogDialog(WorkbenchController *controller, QWidget *parent)
     : QDialog(parent), m_logs(new BoundedLogModel(1000, this))
 {

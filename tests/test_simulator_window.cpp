@@ -2,7 +2,8 @@
 #include "simulation/application/simulatorcontroller.h"
 #include "workbenchcontroller.h"
 #include "mainwindow.h"
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>

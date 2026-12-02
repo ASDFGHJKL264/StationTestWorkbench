@@ -1,6 +1,7 @@
 #pragma once
 #include "stationendpoint.h"
 #include "framecodec.h"
+#include "executiontiming.h"
 #include <QObject>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -115,16 +116,10 @@ class TestEngine final : public QObject
         bool online = false, dispatched = false, awaitingAck = false, cancelling = false,
              interrupting = false, interruptionWriting = false, remoteUnknown = false,
              reconciling = false;
-        // runDeadline、stepDeadline 限定整轮和下一步骤完成的时刻。
-        qint64 runDeadline = 0, stepDeadline = 0;
-        // 保存本轮启动时捕获的超时配置，后续设置不影响在途测试。
-        qint64 runLimitMs = 0, stepLimitMs = 0;
-        // 记录首次收到有效测量的步骤，防止重复进度延长期限。
-        QSet<int> progressedSteps;
-        // timedOut 标记本轮超时，timeoutCancelSent 防止重复下发取消。
-        bool timedOut = false, timeoutCancelSent = false;
-        // 保存超时的具体原因，供界面和日志显示。
-        QString timeoutReason;
+        // 独立管理本轮执行期限、重复进度和已超时状态。
+        ExecutionTiming timing;
+        // 防止本轮超时后重复下发设备取消动作。
+        bool timeoutCancelSent = false;
         // safetySuspended 标记工位停用，manualPending 标记人工处置事务冻结。
         bool safetySuspended = false, manualPending = false;
     };
@@ -163,6 +158,16 @@ class TestEngine final : public QObject
     void read(Link &link);
     // 校验并处理 link 收到的 message 业务报文。
     void receive(Link &link, const QJsonObject &message);
+    // 核验工位握手身份，并恢复原运行的只读核对。
+    void receiveHelloAck(Link &link, const QJsonObject &message);
+    // 处理工位对归档确认的持久化应答，解除远端占用。
+    void receiveResultConfirmed(Link &link, const QJsonObject &message);
+    // 处理原测试动作的受理应答，不重复下发动作。
+    void receiveAccepted(Link &link, const QJsonObject &message);
+    // 校验测量进度并更新配方对应步骤及执行期限。
+    void receiveProgress(Link &link, const QJsonObject &message);
+    // 处理重连或取消后查询到的原运行状态。
+    void receiveRunState(Link &link, const QJsonObject &message);
     // 处理 link 的 result 终态，校验身份后申请归档。
     void terminal(Link &link, const QJsonObject &result);
     // 返回 link 当前允许核对的测试编号，无可核对任务时返回空。

@@ -1,4 +1,4 @@
-#include "databasemaintenance.h"
+ #include "databasemaintenance.h"
 #include "domain.h"
 #include <QDir>
 #include <QFile>
@@ -532,7 +532,7 @@ bool restore(const QString &backup, const QString &directory, QString *error)
     }
     return snapshot(backup, QDir(directory).filePath("data/workbench.db"), error);
 }
-} // namespace
+}
 
 void DatabaseMaintenance::backupDatabase(const QString &sourcePath, const QString &destinationPath)
 {

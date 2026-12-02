@@ -1,4 +1,4 @@
-#include <QtTest>
+#include <QTest>
 #include <QJsonDocument>
 #include <QtEndian>
 #include "framecodec.h"

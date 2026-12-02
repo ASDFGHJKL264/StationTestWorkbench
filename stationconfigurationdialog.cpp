@@ -11,6 +11,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+// 按工位显示连接配置，保存到 dataDirectory…
 StationConfigurationDialog::StationConfigurationDialog(const QString &dataDirectory,
                                                        const QList<StationEndpoint> &endpoints,
                                                        QWidget *parent)

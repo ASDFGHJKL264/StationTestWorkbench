@@ -66,7 +66,6 @@ class LogFileWorker final : public QObject
             }
             ++written;
         }
-        // A flush failure makes this batch unsuccessful; it is not durable storage.
         if (file.isOpen() && !file.flush())
         {
             written = 0;
@@ -83,6 +82,7 @@ class LogFileWorker final : public QObject
     QString m_path;
 };
 
+// 创建写入 path 的异步日志器，由 parent 管…
 AsyncFileLogger::AsyncFileLogger(const QString &path, QObject *parent)
     : QObject(parent), m_worker(new LogFileWorker(path))
 {
@@ -103,11 +103,12 @@ AsyncFileLogger::AsyncFileLogger(const QString &path, QObject *parent)
     m_thread.start();
 }
 
+// 销毁日志器前排空待写内容并停止日志线程
 AsyncFileLogger::~AsyncFileLogger()
 {
     shutdown();
 }
-
+//将日志加到队列里面
 bool AsyncFileLogger::append(const QString &line, bool warning)
 {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -149,7 +150,6 @@ bool AsyncFileLogger::append(const QString &line, bool warning)
     schedule();
     return true;
 }
-
 void AsyncFileLogger::schedule()
 {
     if (m_stopping || m_scheduled || m_inFlight || m_queue.isEmpty())
@@ -194,7 +194,6 @@ void AsyncFileLogger::shutdown()
             QThread::currentThread()->quit();
         },
         Qt::QueuedConnection);
-    // The worker does not wait for GUI callbacks. Already dispatched work precedes this.
     m_thread.wait();
     QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
     m_worker = nullptr;

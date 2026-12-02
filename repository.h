@@ -5,7 +5,6 @@
 #include <QJsonArray>
 #include <QDate>
 
-// Invalid dates leave that bound open. Both dates refer to the local calendar day.
 struct HistoryFilter
 {
     // 保存需要精确匹配的产品 SN，空字符串表示不限。
@@ -16,16 +15,24 @@ struct HistoryFilter
     int stationId = 0;
     // 限定质量判定，空字符串表示全部判定。
     QString verdict;
+    // 限定已发布配方版本，空字符串表示全部配方。
+    QString recipeVersion;
 
     // 比较 other 与当前筛选条件是否完全一致。
     bool operator==(const HistoryFilter &other) const
     {
         return sn == other.sn && startDate == other.startDate && endDate == other.endDate &&
-               stationId == other.stationId && verdict == other.verdict;
+               stationId == other.stationId && verdict == other.verdict &&
+               recipeVersion == other.recipeVersion;
     }
 };
 
-// Every method runs on the database thread; no connection is shared with the GUI.
+class RecipeStore;
+class RunStore;
+class HistoryStore;
+class MaintenanceStore;
+
+// 统一数据库线程入口；连接初始化之外的业务交给专用存储组件。
 class Repository final : public QObject
 {
     Q_OBJECT
@@ -45,10 +52,8 @@ class Repository final : public QObject
     void queryHistory(const QString &snFilter, int beforeId = 0);
     // 按 filter 查询历史页，beforeId 为分页游标，requestId 用于关联异步回报。
     void queryFilteredHistory(const HistoryFilter &filter, int beforeId = 0, quint64 requestId = 0);
-    // 将 runId 对应的绑定配方和结果导出为 path 报告。
-    void exportReport(const QString &runId, const QString &path);
-    // 将历史上出现过 FAIL 的去重 SN 导出到 path 清单。
-    void exportFailedSns(const QString &path);
+    // 按组合条件导出全部运行、步骤及统计，输出 UTF-8 CSV。
+    void exportFilteredCsv(const HistoryFilter &filter, const QString &path);
     // 读取全部已发布配方，供界面选择和预览。
     void listRecipes();
     // 发布 recipe 新版本，相同版本仅允许相同内容。
@@ -96,10 +101,8 @@ class Repository final : public QObject
     void historyQueryReady(quint64 requestId, const QJsonArray &rows, bool more);
     // 携带 requestId 回报 error，供界面忽略过时查询的失败。
     void historyQueryFailed(quint64 requestId, const QString &error);
-    // 回报 path 报告导出的 ok 状态及 error 失败原因。
-    void reportReady(const QString &path, bool ok, const QString &error);
-    // 回报 path 清单导出的 ok 状态、count 数量及 error 失败原因。
-    void failedSnsExported(const QString &path, bool ok, qint64 count, const QString &error);
+    // 回报 CSV 导出结果，count 为导出的测试轮次数而非步骤或去重 SN 数。
+    void historyCsvExported(const QString &path, bool ok, qint64 count, const QString &error);
     // 回报可用的 recipes 已发布配方列表。
     void recipesReady(const QJsonArray &recipes);
     // 回报 recipe 已实际提交或发布失败，error 保留可显示的失败原因。
@@ -110,21 +113,18 @@ class Repository final : public QObject
   private:
     // 确认当前调用发生在数据库对象所属线程。
     bool checkThread() const;
-    // 检查连接是否已就绪，未就绪时填写 error。
-    bool ready(QString *error) const;
-    // 开启立即写事务，失败时填写 error。
-    bool begin(QString *error);
-    // 提交当前事务，失败时回滚并填写 error。
-    bool commit(QString *error);
-    // 将一条操作记录加入当前事务，失败时填写 error。
-    bool insertAudit(const QString &actor, const QString &action, const QString &runId,
-                     int stationId, const QString &reason, QString *error);
-    // 按 runId 读取已归档步骤，查询失败时填写 error。
-    QJsonArray loadSteps(const QString &runId, QString *error);
     // 持有仅允许数据库线程访问的 SQLite 连接。
     QSqlDatabase m_db;
     // 保存 Qt 数据库连接的唯一名称，供关闭时移除。
     QString m_connectionName;
     // 标记表结构、默认配方和恢复记录均已初始化。
     bool m_ready = false;
+    // 负责已发布配方的读取和发布。
+    RecipeStore *m_recipes;
+    // 负责测试占用、终态和中断归档。
+    RunStore *m_runs;
+    // 负责历史查询及文件导出。
+    HistoryStore *m_history;
+    // 负责异常结算、隔离和操作记录。
+    MaintenanceStore *m_maintenance;
 };

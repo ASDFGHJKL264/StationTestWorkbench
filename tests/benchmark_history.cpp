@@ -23,7 +23,7 @@
 #include <cmath>
 #include <functional>
 #ifdef Q_OS_WIN
-#include <windows.h>
+#include <windows.h> // IWYU pragma: keep; 提供 psapi.h 所需的 Windows 类型。
 #include <psapi.h>
 #endif
 

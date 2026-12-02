@@ -18,7 +18,8 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUuid>
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 
 namespace
 {

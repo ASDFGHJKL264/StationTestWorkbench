@@ -2,7 +2,8 @@
 #include "framecodec.h"
 #include "testengine.h"
 #include "domain.h"
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>

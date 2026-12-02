@@ -108,8 +108,9 @@ bool sameVerifier(const QByteArray &left, const QByteArray &right)
                                    static_cast<unsigned char>(right[index]));
     return difference == 0;
 }
-} // namespace
+}
 
+// 使用 credentialPath 保存凭据，可传入单…
 AdminAccess::AdminAccess(QString credentialPath, std::function<qint64()> clock)
     : m_credentialPath(std::move(credentialPath)), m_clock(std::move(clock))
 {
@@ -127,7 +128,7 @@ bool AdminAccess::isConfigured() const
     const QFileInfo info(m_credentialPath);
     return info.exists() || info.isSymLink();
 }
-
+//该函数在点击首次设置管理员的时候才会被调用
 bool AdminAccess::configure(const QString &user, const QString &password,
                             const QString &confirmation, QString *error)
 {

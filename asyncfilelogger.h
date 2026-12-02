@@ -8,7 +8,6 @@
 
 class LogFileWorker;
 
-// GUI-side bounded admission; only the worker accesses the filesystem.
 class AsyncFileLogger final : public QObject
 {
     Q_OBJECT

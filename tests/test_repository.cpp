@@ -1,12 +1,17 @@
 #include "repository.h"
 #include "domain.h"
-#include <QtTest>
+#include <QTest>
+#include <QElapsedTimer>
+#include <QSignalSpy>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUuid>
 #include <QFile>
+#include <QDir>
+#include <QSet>
+#include <algorithm>
 
 namespace
 {
@@ -89,6 +94,127 @@ class ExternalConnection
     // 确保各测试连接互不冲突的唯一连接名称。
     QString name;
 };
+
+// Decode CSV records rather than splitting lines: quoted fields may contain CR/LF.
+struct CsvTable
+{
+    QList<QStringList> rows;
+    bool valid = false;
+};
+CsvTable readCsv(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    auto bytes = file.readAll();
+    if (bytes.startsWith(QByteArray("\xEF\xBB\xBF")))
+        bytes.remove(0, 3);
+    const auto text = QString::fromUtf8(bytes);
+    CsvTable result;
+    QStringList row;
+    QString field;
+    bool quoted = false, afterQuote = false, touched = false;
+    for (qsizetype i = 0; i < text.size(); ++i)
+    {
+        const auto character = text[i];
+        if (quoted)
+        {
+            if (character == '"')
+            {
+                if (i + 1 < text.size() && text[i + 1] == '"')
+                {
+                    field += '"';
+                    ++i;
+                }
+                else
+                {
+                    quoted = false;
+                    afterQuote = true;
+                }
+            }
+            else
+                field += character;
+            continue;
+        }
+        if (character == ',')
+        {
+            row.append(field);
+            field.clear();
+            afterQuote = false;
+            touched = true;
+        }
+        else if (character == '\r' || character == '\n')
+        {
+            if (character == '\r' && i + 1 < text.size() && text[i + 1] == '\n')
+                ++i;
+            row.append(field);
+            result.rows.append(row);
+            row.clear();
+            field.clear();
+            afterQuote = touched = false;
+        }
+        else if (character == '"' && field.isEmpty() && !afterQuote)
+        {
+            quoted = true;
+            touched = true;
+        }
+        else
+        {
+            if (afterQuote || character == '"')
+                return {};
+            field += character;
+            touched = true;
+        }
+    }
+    if (quoted)
+        return {};
+    if (touched || !row.isEmpty() || !field.isEmpty())
+    {
+        row.append(field);
+        result.rows.append(row);
+    }
+    result.valid = true;
+    return result;
+}
+struct CsvSection
+{
+    QStringList header;
+    QList<QStringList> rows;
+};
+CsvSection csvSection(const CsvTable &csv, const QString &title)
+{
+    CsvSection result;
+    bool found = false;
+    for (const auto &row : csv.rows)
+    {
+        if (!found)
+        {
+            found = !row.isEmpty() && row.first() == title &&
+                    std::all_of(row.cbegin() + 1, row.cend(),
+                                [](const QString &value) { return value.isEmpty(); });
+            continue;
+        }
+        if (std::all_of(row.cbegin(), row.cend(),
+                        [](const QString &value) { return value.isEmpty(); }))
+            break;
+        if (result.header.isEmpty())
+            result.header = row;
+        else
+            result.rows.append(row);
+    }
+    return result;
+}
+QString csvCell(const CsvSection &section, const QStringList &row, const QString &column)
+{
+    const int index = section.header.indexOf(column);
+    return index >= 0 && index < row.size() ? row[index] : QString{};
+}
+QByteArray readBytes(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
 } // namespace
 
 class RepositoryTests final : public QObject
@@ -131,14 +257,14 @@ class RepositoryTests final : public QObject
     void futureSchemaIsRejectedWithoutChanges();
     // 验证数据库连接的创建和使用均发生在所属工作线程。
     void connectionLivesOnWorkerThread();
-    // 验证报告使用运行绑定的配方快照并转义身份文本。
-    void reportUsesBoundSnapshotAndEscapesIdentity();
-    // 验证报告标明未执行步骤并正确回报文件写入失败。
-    void reportShowsUnexecutedStepsAndPropagatesFileFailure();
-    // 验证异常 SN 从全历史去重导出并正确处理 CSV 转义。
-    void failedSnExportDeduplicatesWholeHistoryAndEscapesCsv();
-    // 验证空历史和导出故障不会覆盖已有目标文件。
-    void failedSnExportHandlesEmptyHistoryAndErrorsWithoutOverwriting();
+    // CSV 绑定原配方快照，正确保留中文、逗号、引号及文本身份。
+    void csvExportUsesBoundSnapshotAndEscapesFields();
+    // 组合筛选导出全部匹配运行，不受分页限制且同 SN 复测分别计数。
+    void csvExportCombinesFiltersAndRetainsEveryRunBeyondOnePage();
+    // 汇总区分配方/项目，未判定运行与未测步骤不充当合格记录。
+    void csvExportSummarizesRecipesAndUnmeasuredSteps();
+    // 空历史输出明确统计，未就绪、非法条件和文件/SQL失败保留旧文件。
+    void csvExportHandlesEmptyAndErrorsWithoutOverwriting();
     // 验证人工结算保留 UNKNOWN、审计与停用，并拒绝迟到覆盖。
     void manualResolutionPreservesEvidenceAndSuspendsStation();
     // 验证审计写入失败回滚人工结算、隔离和占用释放。
@@ -1009,228 +1135,408 @@ void RepositoryTests::connectionLivesOnWorkerThread()
     QVERIFY(saved.last()[1].toBool());
 }
 
-void RepositoryTests::reportUsesBoundSnapshotAndEscapesIdentity()
+void RepositoryTests::csvExportUsesBoundSnapshotAndEscapesFields()
 {
-    // 隔离保存报告及配方快照测试数据的临时目录。
-    QTemporaryDir dir;
-    // 验证绑定快照和报告转义的待测仓储。
-    Repository r;
-    r.initialize(dir.filePath("data.db"));
-    // SN 含 HTML 特殊字符且绑定原配方的运行请求。
-    const auto run = request("report-run", 1, "<script>&SN");
-    r.reserveRun(run);
-    r.saveResult(terminal(run));
-    // 运行归档后新发布的配方版本，用于验证历史快照稳定。
-    auto newer = Domain::defaultRecipe();
-    newer["version"] = "report-v2";
-    // 用于修改新配方限值的规则数组。
-    auto rules = newer["steps"].toArray();
-    // 用于抬高新配方限值的电压步骤规则。
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Repository repository;
+    repository.initialize(directory.filePath("data.db"));
+    QSignalSpy published(&repository, &Repository::recipePublishFinished),
+        reserved(&repository, &Repository::runReserved),
+        saved(&repository, &Repository::resultSaved),
+        exported(&repository, &Repository::historyCsvExported);
+
+    auto original = Domain::defaultRecipe();
+    original["version"] = "quoted-v1";
+    original["name"] = QStringLiteral("板卡,\"A\"");
+    auto rules = original["steps"].toArray();
     auto voltage = rules[0].toObject();
+    voltage["label"] = QStringLiteral("输出电压,\"通道A\"");
+    rules[0] = voltage;
+    original["steps"] = rules;
+    repository.publishRecipe(original);
+    QVERIFY(published.last()[1].toBool());
+    const QString sn = QStringLiteral("00042,板\"A\"");
+    const auto run = request("csv-snapshot-run", 1, sn, original);
+    repository.reserveRun(run);
+    QVERIFY(reserved.last()[1].toBool());
+    repository.saveResult(terminal(run));
+    QVERIFY(saved.last()[1].toBool());
+
+    auto newer = original;
+    newer["version"] = "quoted-v2";
     voltage["min"] = 4.9;
     rules[0] = voltage;
     newer["steps"] = rules;
-    r.publishRecipe(newer);
-    // 记录报告导出的路径、结果和失败原因。
-    QSignalSpy exported(&r, &Repository::reportReady);
-    // 导出包含 HTML 转义测试内容的报告文件路径。
-    const auto path = dir.filePath("report.html");
-    r.exportReport("report-run", path);
+    repository.publishRecipe(newer);
+    QVERIFY(published.last()[1].toBool());
+    HistoryFilter filter;
+    filter.sn = sn;
+    filter.recipeVersion = original["version"].toString();
+    const auto basePath = directory.filePath("bound-snapshot");
+    repository.exportFilteredCsv(filter, basePath);
     QCOMPARE(exported.size(), 1);
-    QVERIFY(exported.last()[1].toBool());
-    // 用于读取并检查导出报告内容的文件。
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    // 待核对配方快照、限值和转义结果的报告文本。
-    const auto html = QString::fromUtf8(file.readAll());
-    QVERIFY(html.contains("&lt;script&gt;&amp;SN"));
-    QVERIFY(!html.contains("<script>"));
-    QVERIFY(html.contains("demo-5v-v1"));
-    QVERIFY(!html.contains("report-v2"));
-    QVERIFY(html.contains(Domain::recipeHash(Domain::defaultRecipe())));
-    QVERIFY(html.contains("4.75"));
-    QVERIFY(html.contains("PASS"));
-    QVERIFY(html.contains(QStringLiteral("非真实电气测量")));
-}
-
-void RepositoryTests::reportShowsUnexecutedStepsAndPropagatesFileFailure()
-{
-    // 隔离保存部分执行报告测试数据的临时目录。
-    QTemporaryDir dir;
-    // 验证未执行步骤标识及导出错误回报的待测仓储。
-    Repository r;
-    r.initialize(dir.filePath("data.db"));
-    // 与部分执行终态绑定的原始运行请求。
-    const auto run = request();
-    r.reserveRun(run);
-    // 用于构造取消且只完成前缀步骤的终态。
-    auto result = terminal(run);
-    result["outcome"] = "cancelled";
-    // 取消前实际完成的测量步骤数组。
-    auto values = result["steps"].toArray();
-    while (values.size() > 1)
-        values.removeLast();
-    result["steps"] = values;
-    r.saveResult(result);
-    // 记录报告导出成功及目标文件故障的回报。
-    QSignalSpy exported(&r, &Repository::reportReady);
-    // 保存部分执行和未执行步骤说明的报告路径。
-    const auto path = dir.filePath("cancelled.html");
-    r.exportReport("run-1", path);
-    QVERIFY(exported.last()[1].toBool());
-    // 读取部分执行报告内容的文件对象。
-    QFile report(path);
-    QVERIFY(report.open(QIODevice::ReadOnly));
-    // 用于核对取消和未执行说明的报告文本。
-    const auto html = QString::fromUtf8(report.readAll());
-    QVERIFY(html.contains("CANCELLED"));
-    QCOMPARE(html.count(QStringLiteral("未执行/未归档")), 2);
-    r.exportReport("not-existing", dir.filePath("missing.html"));
-    QVERIFY(!exported.last()[1].toBool());
-    // 占据目标父目录位置以触发文件写入失败的普通文件。
-    QFile blocker(dir.filePath("blocker"));
-    QVERIFY(blocker.open(QIODevice::WriteOnly));
-    blocker.close();
-    r.exportReport("run-1", dir.filePath("blocker/report.html"));
-    QVERIFY(!exported.last()[1].toBool());
-    QVERIFY(!exported.last()[2].toString().isEmpty());
-}
-
-void RepositoryTests::failedSnExportDeduplicatesWholeHistoryAndEscapesCsv()
-{
-    // 隔离保存异常 SN 历史和 CSV 输出的临时目录。
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    // 验证全历史异常 SN 去重及转义的待测仓储。
-    Repository r;
-    r.initialize(dir.filePath("data.db"));
-    // reserved、saved 记录历史准备结果，exported 记录导出，history 记录查询回报。
-    QSignalSpy reserved(&r, &Repository::runReserved), saved(&r, &Repository::resultSaved),
-        exported(&r, &Repository::failedSnsExported), history(&r, &Repository::historyReady);
-    // 先预约 run 再按 fail 构造终态，检查每次准备均成功。
-    const auto save = [&](const QJsonObject &run, bool fail)
+    QVERIFY2(exported.last()[1].toBool(), qPrintable(exported.last()[3].toString()));
+    QCOMPARE(exported.last()[0].toString(), basePath + ".csv");
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(1));
+    const auto bytes = readBytes(basePath + ".csv");
+    QVERIFY(bytes.startsWith(QByteArray("\xEF\xBB\xBF")));
+    QVERIFY(bytes.contains(QStringLiteral("\"00042,板\"\"A\"\"\"").toUtf8()));
+    QVERIFY(!bytes.contains("<!doctype"));
+    const auto csv = readCsv(basePath + ".csv");
+    QVERIFY(csv.valid);
+    const auto detail = csvSection(csv, QStringLiteral("测试明细"));
+    QCOMPARE(detail.rows.size(), 3);
+    for (const auto &row : detail.rows)
     {
-        r.reserveRun(run);
-        if (!reserved.last()[1].toBool())
+        QCOMPARE(csvCell(detail, row, QStringLiteral("测试编号")), QString("csv-snapshot-run"));
+        QCOMPARE(csvCell(detail, row, QStringLiteral("产品 SN")), sn);
+        QCOMPARE(csvCell(detail, row, QStringLiteral("配方版本")), QString("quoted-v1"));
+        QCOMPARE(csvCell(detail, row, QStringLiteral("配方名称")), original["name"].toString());
+        QCOMPARE(csvCell(detail, row, QStringLiteral("配方 SHA-256")), Domain::recipeHash(original));
+    }
+    const auto first = detail.rows.first();
+    QCOMPARE(csvCell(detail, first, QStringLiteral("测试项目")), voltage["label"].toString());
+    QCOMPARE(csvCell(detail, first, QStringLiteral("下限")).toDouble(), 4.75);
+    QCOMPARE(csvCell(detail, first, QStringLiteral("实测值")).toDouble(), 5.0);
+    QCOMPARE(csvCell(detail, first, QStringLiteral("项目判定")), QString("PASS"));
+}
+
+void RepositoryTests::csvExportCombinesFiltersAndRetainsEveryRunBeyondOnePage()
+{
+    QTemporaryDir directory;
+    Repository repository;
+    const auto databasePath = directory.filePath("data.db");
+    repository.initialize(databasePath);
+    ExternalConnection database(databasePath);
+    QSignalSpy reserved(&repository, &Repository::runReserved),
+        saved(&repository, &Repository::resultSaved),
+        published(&repository, &Repository::recipePublishFinished),
+        history(&repository, &Repository::historyReady),
+        exported(&repository, &Repository::historyCsvExported);
+    const QDate day(2026, 2, 14);
+    const auto time = day.startOfDay().addSecs(12 * 60 * 60);
+    const QString sn = "SN_%'001";
+    auto secondRecipe = Domain::defaultRecipe();
+    secondRecipe["version"] = "recipe'_%two";
+    repository.publishRecipe(secondRecipe);
+    QVERIFY(published.last()[1].toBool());
+    const auto save = [&](const QJsonObject &run, bool fail, const QDateTime &started)
+    {
+        repository.reserveRun(run);
+        if (reserved.isEmpty() || !reserved.last()[1].toBool())
             return false;
-        r.saveResult(terminal(run, fail));
-        return saved.last()[1].toBool();
+        repository.saveResult(terminal(run, fail));
+        if (saved.isEmpty() || !saved.last()[1].toBool())
+            return false;
+        QSqlQuery update(database.db);
+        update.prepare("UPDATE runs SET started_at=? WHERE run_id=?");
+        update.addBindValue(started.toUTC().toString(Qt::ISODateWithMs));
+        update.addBindValue(run["runId"].toString());
+        return update.exec();
     };
     for (int i = 0; i < 105; ++i)
-        QVERIFY(save(request(QString("fail-%1").arg(i), i % 4 + 1,
-                             QString("FAIL-%1").arg(i, 3, 10, QChar('0'))),
-                     true));
-    QVERIFY(save(request("duplicate-fail", 1, "FAIL-000"), true));
-    QVERIFY(save(request("passing-retest", 1, "FAIL-000"), false));
-    QVERIFY(save(request("special", 1, QStringLiteral("00042,板\"A\"")), true));
-    QVERIFY(save(request("pass-only", 1, "PASS-ONLY"), false));
-    // 用于验证取消运行不计入异常 SN 的请求。
-    const auto cancelled = request("cancelled", 2, "CANCELLED-ONLY");
-    r.reserveRun(cancelled);
-    QVERIFY(reserved.last()[1].toBool());
-    // 由失败终态改造而来的取消记录。
-    auto result = terminal(cancelled, true);
-    result["outcome"] = "cancelled";
-    r.saveResult(result);
-    QVERIFY(saved.last()[1].toBool());
-    r.reserveRun(request("unknown", 3, "UNKNOWN-ONLY"));
-    QVERIFY(reserved.last()[1].toBool());
-    r.markInterrupted("unknown", "station lost its execution record");
-    r.reserveRun(request("pending", 4, "PENDING-ONLY"));
-    QVERIFY(reserved.last()[1].toBool());
-    r.queryHistory({});
+        QVERIFY(save(request(QString("match-%1").arg(i), 1, sn), true, time));
+    QVERIFY(save(request("passing-retest", 1, sn), false, time));
+    QVERIFY(save(request("other-station", 2, sn), true, time));
+    QVERIFY(save(request("other-recipe", 1, sn, secondRecipe), true, time));
+    QVERIFY(save(request("other-sn", 1, sn + "-suffix"), true, time));
+    QVERIFY(save(request("outside-day", 1, sn), true, day.addDays(1).startOfDay()));
+
+    HistoryFilter filter;
+    filter.sn = sn;
+    filter.stationId = 1;
+    filter.recipeVersion = Domain::defaultRecipe()["version"].toString();
+    filter.verdict = "FAIL";
+    filter.startDate = filter.endDate = day;
+    repository.queryFilteredHistory(filter);
     QCOMPARE(qvariant_cast<QJsonArray>(history.last()[0]).size(), 100);
     QVERIFY(history.last()[1].toBool());
 
-    // 不带扩展名的导出目标，用于验证自动补充 CSV 后缀。
-    const auto basePath = dir.filePath("failed-sns");
-    r.exportFailedSns(basePath);
-    QCOMPARE(exported.size(), 1);
-    QCOMPARE(exported.last()[0].toString(), basePath + ".csv");
-    QVERIFY(exported.last()[1].toBool());
-    QCOMPARE(exported.last()[2].toLongLong(), 106);
-    QVERIFY(exported.last()[3].toString().isEmpty());
-    // 用于检查异常 SN 导出结果的 CSV 文件。
-    QFile file(basePath + ".csv");
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    // 待核对 BOM、去重、转义及原始 SN 文本的 CSV 字节。
-    const auto csv = file.readAll();
-    QVERIFY(csv.startsWith(QByteArray("\xEF\xBB\xBF"
-                                      "SN\r\n")));
-    QCOMPARE(csv.count('\n'), 107);
-    QCOMPARE(csv.count(QStringLiteral("\"00042,板\"\"A\"\"\"\r\n").toUtf8()), 1);
+    const auto output = directory.filePath("all-matching.csv");
+    repository.exportFilteredCsv(filter, output);
+    QVERIFY2(exported.last()[1].toBool(), qPrintable(exported.last()[3].toString()));
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(105));
+    auto csv = readCsv(output);
+    QVERIFY(csv.valid);
+    auto detail = csvSection(csv, QStringLiteral("测试明细"));
+    QCOMPARE(detail.rows.size(), 315);
+    QSet<QString> runIds;
+    for (const auto &row : detail.rows)
+    {
+        runIds.insert(csvCell(detail, row, QStringLiteral("测试编号")));
+        QCOMPARE(csvCell(detail, row, QStringLiteral("产品 SN")), sn);
+        QCOMPARE(csvCell(detail, row, QStringLiteral("工位")), QString("1"));
+        QCOMPARE(csvCell(detail, row, QStringLiteral("质量判定")), QString("FAIL"));
+        QCOMPARE(csvCell(detail, row, QStringLiteral("配方版本")), filter.recipeVersion);
+    }
+    QCOMPARE(runIds.size(), 105);
     for (int i = 0; i < 105; ++i)
-        QCOMPARE(csv.count(QString("\"FAIL-%1\"\r\n").arg(i, 3, 10, QChar('0')).toUtf8()), 1);
-    QVERIFY(!csv.contains("PASS-ONLY"));
-    QVERIFY(!csv.contains("CANCELLED-ONLY"));
-    QVERIFY(!csv.contains("UNKNOWN-ONLY"));
-    QVERIFY(!csv.contains("PENDING-ONLY"));
+        QVERIFY(runIds.contains(QString("match-%1").arg(i)));
+    auto summary = csvSection(csv, QStringLiteral("测试汇总"));
+    QCOMPARE(summary.rows.size(), 1);
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("导出测试条数")), QString("105"));
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("不合格个数")), QString("105"));
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("不合格率")), QString("100.00%"));
+
+    // The same SN is counted once per run, including its later passing retest.
+    filter.verdict.clear();
+    repository.exportFilteredCsv(filter, output);
+    QVERIFY(exported.last()[1].toBool());
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(106));
+    csv = readCsv(output);
+    QVERIFY(csv.valid);
+    summary = csvSection(csv, QStringLiteral("测试汇总"));
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("合格个数")), QString("1"));
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("不合格率")), QString("99.06%"));
+
+    // Recipe matching is exact even for SQL metacharacters, and applies to querying too.
+    filter.recipeVersion = secondRecipe["version"].toString();
+    filter.verdict = "FAIL";
+    repository.queryFilteredHistory(filter);
+    QCOMPARE(qvariant_cast<QJsonArray>(history.last()[0]).size(), 1);
+    repository.exportFilteredCsv(filter, output);
+    QVERIFY(exported.last()[1].toBool());
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(1));
+    detail = csvSection(readCsv(output), QStringLiteral("测试明细"));
+    QCOMPARE(detail.rows.size(), 3);
+    QCOMPARE(csvCell(detail, detail.rows.first(), QStringLiteral("测试编号")), QString("other-recipe"));
 }
 
-void RepositoryTests::failedSnExportHandlesEmptyHistoryAndErrorsWithoutOverwriting()
+void RepositoryTests::csvExportSummarizesRecipesAndUnmeasuredSteps()
 {
-    // 隔离保存导出故障测试数据的临时目录。
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    // 导出失败时必须保持原内容的目标文件路径。
-    const auto keepPath = dir.filePath("keep.csv");
-    // 写入并保留原内容的目标文件。
+    QTemporaryDir directory;
+    Repository repository;
+    repository.initialize(directory.filePath("data.db"));
+    QSignalSpy reserved(&repository, &Repository::runReserved),
+        saved(&repository, &Repository::resultSaved),
+        published(&repository, &Repository::recipePublishFinished),
+        exported(&repository, &Repository::historyCsvExported);
+    auto second = Domain::defaultRecipe();
+    second["version"] = "different-limits-v2";
+    second["name"] = QStringLiteral("新配方");
+    auto voltage = second["steps"].toArray().first().toObject();
+    voltage["min"] = 900;
+    voltage["max"] = 1100;
+    voltage["nominal"] = 1000;
+    voltage["unit"] = "mV";
+    second["steps"] = QJsonArray{
+        voltage, QJsonObject{{"id", "leakage"}, {"label", QStringLiteral("漏电流")},
+                             {"unit", "uA"}, {"min", 0}, {"max", 5}, {"nominal", 1}}};
+    repository.publishRecipe(second);
+    QVERIFY(published.last()[1].toBool());
+    const auto save = [&](const QJsonObject &run, QJsonObject result)
+    {
+        repository.reserveRun(run);
+        if (reserved.isEmpty() || !reserved.last()[1].toBool())
+            return false;
+        repository.saveResult(result);
+        return !saved.isEmpty() && saved.last()[1].toBool();
+    };
+    const auto passed = request("passed");
+    QVERIFY(save(passed, terminal(passed)));
+    const auto failed = request("failed");
+    QVERIFY(save(failed, terminal(failed, true)));
+    const auto cancelled = request("cancelled");
+    auto cancelledResult = terminal(cancelled, true);
+    cancelledResult["outcome"] = "cancelled";
+    cancelledResult["steps"] = QJsonArray{cancelledResult["steps"].toArray().first()};
+    QVERIFY(save(cancelled, cancelledResult));
+    const auto changedRecipe = request("recipe-v2", 2, "SECOND-SN", second);
+    QVERIFY(save(changedRecipe, terminal(changedRecipe, true)));
+    repository.reserveRun(request("unknown", 3, "UNKNOWN-SN"));
+    QVERIFY(reserved.last()[1].toBool());
+    const QString reason = QStringLiteral("设备失联,\"待核对\"\n保留原记录");
+    repository.markInterrupted("unknown", reason);
+    repository.reserveRun(request("pending", 4, "PENDING-SN"));
+    QVERIFY(reserved.last()[1].toBool());
+
+    const auto output = directory.filePath("mixed.csv");
+    repository.exportFilteredCsv({}, output);
+    QVERIFY2(exported.last()[1].toBool(), qPrintable(exported.last()[3].toString()));
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(6));
+    const auto csv = readCsv(output);
+    QVERIFY(csv.valid);
+    const auto detail = csvSection(csv, QStringLiteral("测试明细"));
+    QCOMPARE(detail.rows.size(), 17);
+    int unmeasured = 0;
+    for (const auto &row : detail.rows)
+    {
+        const auto id = csvCell(detail, row, QStringLiteral("测试编号"));
+        if (id == "unknown")
+            QCOMPARE(csvCell(detail, row, QStringLiteral("处置说明")), reason);
+        if (csvCell(detail, row, QStringLiteral("项目判定")) == QStringLiteral("未执行/未归档"))
+        {
+            ++unmeasured;
+            QVERIFY(csvCell(detail, row, QStringLiteral("实测值")).isEmpty());
+        }
+    }
+    QCOMPARE(unmeasured, 8);
+    const auto summary = csvSection(csv, QStringLiteral("测试汇总"));
+    QCOMPARE(summary.rows.size(), 1);
+    const auto counts = summary.rows.first();
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("导出测试条数")), QString("6"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("已判定测试条数")), QString("3"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("合格个数")), QString("1"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("不合格个数")), QString("2"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("不合格率")), QString("66.67%"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("取消条数")), QString("1"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("未知条数")), QString("1"));
+    QCOMPARE(csvCell(summary, counts, QStringLiteral("待判定条数")), QString("1"));
+    const auto items = csvSection(csv, QStringLiteral("测试项目汇总"));
+    QCOMPARE(items.rows.size(), 5);
+    bool foundDefaultVoltage = false, foundNewVoltage = false, foundUnmeasuredCurrent = false;
+    for (const auto &row : items.rows)
+    {
+        const auto version = csvCell(items, row, QStringLiteral("配方版本"));
+        const auto step = csvCell(items, row, QStringLiteral("项目编号"));
+        if (version == Domain::defaultRecipe()["version"].toString() && step == "voltage")
+        {
+            foundDefaultVoltage = true;
+            QCOMPARE(csvCell(items, row, QStringLiteral("已测次数")), QString("3"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("未测次数")), QString("2"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("不合格个数")), QString("2"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("不合格率")), QString("66.67%"));
+        }
+        if (version == second["version"].toString() && step == "voltage")
+        {
+            foundNewVoltage = true;
+            QCOMPARE(csvCell(items, row, QStringLiteral("单位")), QString("mV"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("下限")).toDouble(), 900.0);
+            QCOMPARE(csvCell(items, row, QStringLiteral("已测次数")), QString("1"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("不合格个数")), QString("1"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("不合格率")), QString("100.00%"));
+        }
+        if (version == Domain::defaultRecipe()["version"].toString() && step == "current")
+        {
+            foundUnmeasuredCurrent = true;
+            QCOMPARE(csvCell(items, row, QStringLiteral("已测次数")), QString("2"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("未测次数")), QString("3"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("不合格个数")), QString("0"));
+            QCOMPARE(csvCell(items, row, QStringLiteral("不合格率")), QString("0.00%"));
+        }
+    }
+    QVERIFY(foundDefaultVoltage && foundNewVoltage && foundUnmeasuredCurrent);
+    const auto evidenceDirectory = qEnvironmentVariable("STATION_UI_EVIDENCE_DIR");
+    if (!evidenceDirectory.isEmpty())
+    {
+        QVERIFY(QDir().mkpath(evidenceDirectory));
+        const auto evidencePath = QDir(evidenceDirectory).filePath("history-export-example.csv");
+        QFile evidence(evidencePath);
+        QVERIFY(evidence.open(QIODevice::WriteOnly));
+        const auto bytes = readBytes(output);
+        QCOMPARE(evidence.write(bytes), qint64(bytes.size()));
+    }
+
+    // Cancelled/unknown/pending outcomes are visible, never added to the PASS denominator.
+    HistoryFilter filter;
+    filter.verdict = "CANCELLED";
+    repository.exportFilteredCsv(filter, output);
+    QVERIFY(exported.last()[1].toBool());
+    auto partial = readCsv(output);
+    QVERIFY(partial.valid);
+    auto partialSummary = csvSection(partial, QStringLiteral("测试汇总"));
+    QCOMPARE(partialSummary.rows.size(), 1);
+    QCOMPARE(csvCell(partialSummary, partialSummary.rows.first(), QStringLiteral("已判定测试条数")), QString("0"));
+    QCOMPARE(csvCell(partialSummary, partialSummary.rows.first(), QStringLiteral("不合格率")), QString("N/A"));
+    auto partialItems = csvSection(partial, QStringLiteral("测试项目汇总"));
+    bool sawNotMeasured = false;
+    for (const auto &row : partialItems.rows)
+        if (csvCell(partialItems, row, QStringLiteral("项目编号")) == "current")
+        {
+            sawNotMeasured = true;
+            QCOMPARE(csvCell(partialItems, row, QStringLiteral("已测次数")), QString("0"));
+            QCOMPARE(csvCell(partialItems, row, QStringLiteral("不合格率")), QString("N/A"));
+        }
+    QVERIFY(sawNotMeasured);
+    filter.verdict = "PENDING";
+    repository.exportFilteredCsv(filter, output);
+    QVERIFY(exported.last()[1].toBool());
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(1));
+    filter.verdict = "UNKNOWN";
+    repository.exportFilteredCsv(filter, output);
+    QVERIFY(exported.last()[1].toBool());
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(1));
+}
+
+void RepositoryTests::csvExportHandlesEmptyAndErrorsWithoutOverwriting()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto keepPath = directory.filePath("keep.csv");
     QFile keep(keepPath);
     QVERIFY(keep.open(QIODevice::WriteOnly));
-    QCOMPARE(keep.write("keep this file"), 14);
+    QCOMPARE(keep.write("keep this file"), qint64(14));
     keep.close();
-    // 核对失败导出没有破坏 keepPath 原文件的检查操作。
-    const auto verifyKept = [&]
-    {
-        // 用于重新读取并确认原内容仍在的目标文件。
-        QFile file(keepPath);
-        return file.open(QIODevice::ReadOnly) && file.readAll() == "keep this file";
-    };
-    // 验证空历史和失败导出行为的待测仓储。
-    Repository r;
-    // 记录异常 SN 导出的成功标记、数量和错误原因。
-    QSignalSpy exported(&r, &Repository::failedSnsExported);
-    r.exportFailedSns(keepPath);
+    const auto kept = [&] { return readBytes(keepPath) == QByteArray("keep this file"); };
+    Repository repository;
+    QSignalSpy exported(&repository, &Repository::historyCsvExported);
+    repository.exportFilteredCsv({}, keepPath);
     QCOMPARE(exported.size(), 1);
     QVERIFY(!exported.last()[1].toBool());
-    QVERIFY(verifyKept());
-
-    // 初始化空历史以及构造数据库故障的文件路径。
-    const auto databasePath = dir.filePath("data.db");
-    r.initialize(databasePath);
-    r.exportFailedSns({});
-    QCOMPARE(exported.size(), 2);
+    QVERIFY(kept());
+    const auto databasePath = directory.filePath("data.db");
+    repository.initialize(databasePath);
+    repository.exportFilteredCsv({}, {});
     QVERIFY(!exported.last()[1].toBool());
     QVERIFY(!exported.last()[3].toString().isEmpty());
-    // 用于验证空历史仍输出 CSV 表头的目标路径。
-    const auto emptyPath = dir.filePath("empty.CSV");
-    r.exportFailedSns(emptyPath);
-    QCOMPARE(exported.size(), 3);
-    QCOMPARE(exported.last()[0].toString(), emptyPath);
-    QVERIFY(exported.last()[1].toBool());
-    QCOMPARE(exported.last()[2].toLongLong(), 0);
-    // 读取空历史导出结果的 CSV 文件。
-    QFile empty(emptyPath);
-    QVERIFY(empty.open(QIODevice::ReadOnly));
-    QCOMPARE(empty.readAll(), QByteArray("\xEF\xBB\xBF"
-                                         "SN\r\n"));
+    const auto output = directory.filePath("empty.CSV");
+    repository.exportFilteredCsv({}, output);
+    QVERIFY2(exported.last()[1].toBool(), qPrintable(exported.last()[3].toString()));
+    QCOMPARE(exported.last()[0].toString(), output);
+    QCOMPARE(exported.last()[2].toLongLong(), qint64(0));
+    const auto csv = readCsv(output);
+    QVERIFY(csv.valid);
+    QCOMPARE(csvSection(csv, QStringLiteral("测试明细")).rows.size(), 0);
+    const auto summary = csvSection(csv, QStringLiteral("测试汇总"));
+    QCOMPARE(summary.rows.size(), 1);
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("导出测试条数")), QString("0"));
+    QCOMPARE(csvCell(summary, summary.rows.first(), QStringLiteral("不合格率")), QString("N/A"));
 
-    // 占据目标父目录位置以模拟输出路径故障的普通文件。
-    QFile blocker(dir.filePath("blocker"));
+    QList<HistoryFilter> invalid;
+    HistoryFilter filter;
+    filter.stationId = 5;
+    invalid.append(filter);
+    filter = {};
+    filter.verdict = "FAIL' OR 1=1 --";
+    invalid.append(filter);
+    filter = {};
+    filter.startDate = QDate(2026, 2, 15);
+    filter.endDate = QDate(2026, 2, 14);
+    invalid.append(filter);
+    filter = {};
+    filter.sn = QString(65, 'S');
+    invalid.append(filter);
+    filter = {};
+    filter.recipeVersion = QString(65, 'V');
+    invalid.append(filter);
+    for (const auto &condition : invalid)
+    {
+        const auto before = exported.size();
+        repository.exportFilteredCsv(condition, keepPath);
+        QCOMPARE(exported.size(), before + 1);
+        QVERIFY(!exported.last()[1].toBool());
+        QVERIFY(!exported.last()[3].toString().isEmpty());
+        QVERIFY(kept());
+    }
+
+    QFile blocker(directory.filePath("blocker"));
     QVERIFY(blocker.open(QIODevice::WriteOnly));
     blocker.close();
-    r.exportFailedSns(dir.filePath("blocker/failed.csv"));
-    QCOMPARE(exported.size(), 4);
+    repository.exportFilteredCsv({}, directory.filePath("blocker/export.csv"));
     QVERIFY(!exported.last()[1].toBool());
     QVERIFY(!exported.last()[3].toString().isEmpty());
-    // 用于破坏 runs 表以模拟查询失败的独立数据库连接。
-    ExternalConnection db(databasePath);
-    QVERIFY(db.execute("DROP TABLE runs"));
-    r.exportFailedSns(keepPath);
-    QCOMPARE(exported.size(), 5);
+    const auto run = request("sql-failure-source");
+    QSignalSpy saved(&repository, &Repository::resultSaved);
+    repository.reserveRun(run);
+    repository.saveResult(terminal(run));
+    QVERIFY(saved.last()[1].toBool());
+    ExternalConnection database(databasePath);
+    QVERIFY(database.execute("DROP TABLE steps"));
+    repository.exportFilteredCsv({}, keepPath);
     QVERIFY(!exported.last()[1].toBool());
     QVERIFY(!exported.last()[3].toString().isEmpty());
-    QVERIFY(verifyKept());
+    QVERIFY(kept());
 }
 
 void RepositoryTests::manualResolutionPreservesEvidenceAndSuspendsStation()

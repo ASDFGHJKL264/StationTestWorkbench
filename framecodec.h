@@ -7,8 +7,6 @@
 namespace Wire
 {
 // 限制单帧 JSON 数据长度，避免接收超大报文。
-// STW2 | version:u8 | flags:u8 | headerBytes:u16BE | payloadBytes:u32BE
-// | UTF-8 JSON object | CRC16/Modbus:u16LE (header and payload).
 constexpr qsizetype MaxPayload = 64 * 1024;
 // 限制解析器暂存字节数，防止残缺帧持续占用内存。
 constexpr qsizetype MaxBuffered = MaxPayload + 12 + 2 + 16384;
@@ -37,4 +35,4 @@ class Parser
     // 记录最近一次帧格式或校验错误。
     QString m_error;
 };
-} // namespace Wire
+}

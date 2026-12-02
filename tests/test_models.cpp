@@ -1,4 +1,5 @@
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QAbstractItemModelTester>
 #include <QPersistentModelIndex>
 #include <QSortFilterProxyModel>
@@ -6,7 +7,11 @@
 #include <QPainter>
 #include <QStandardItemModel>
 #include <QTableView>
-#include "models.h"
+#include "stationmodel.h"
+#include "stepmodel.h"
+#include "historymodel.h"
+#include "boundedlogmodel.h"
+#include "qualitydelegate.h"
 
 class ModelTests : public QObject
 {

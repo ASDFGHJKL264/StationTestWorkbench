@@ -1,5 +1,5 @@
 #include "domain.h"
-#include <QtTest>
+#include <QTest>
 #include <limits>
 
 class DomainTests final : public QObject

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(StationTestWorkbench VERSION 0.5.0 LANGUAGES CXX)
+project(StationTestWorkbench VERSION 0.6.0 LANGUAGES CXX)
 # 指定项目源码使用的 C++ 语言标准。
 set(CMAKE_CXX_STANDARD 17)
 # 要求编译器严格支持所选 C++ 标准。
@@ -48,11 +48,21 @@ qt_add_library(WorkbenchRuntime STATIC
     framecodec.h framecodec.cpp
     asyncfilelogger.h asyncfilelogger.cpp
     testengine.h testengine.cpp
+    testengineconnection.cpp testengineexecution.cpp testenginerecovery.cpp
+    executiontiming.h executiontiming.cpp
     repository.h repository.cpp
+    databasestore.h databasestore.cpp
+    recipestore.h recipestore.cpp
+    runstore.h runstore.cpp
+    historystore.h historystore.cpp
+    maintenancestore.h maintenancestore.cpp
     runtimeconfiguration.h runtimeconfiguration.cpp
     adminaccess.h adminaccess.cpp
     databasemaintenance.h databasemaintenance.cpp
-    workbenchcontroller.h workbenchcontroller.cpp workbenchmaintenance.cpp)
+    workbenchcontroller.h workbenchcontroller.cpp
+    workbenchtests.cpp workbenchrecipes.cpp workbenchhistory.cpp
+    workbenchmaintenance.cpp workbenchauthentication.cpp
+    workbenchbackup.cpp workbenchexceptions.cpp)
 target_include_directories(WorkbenchRuntime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(WorkbenchRuntime PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
 
@@ -60,8 +70,19 @@ qt_add_library(WorkbenchWidgets STATIC
     mainwindow.h mainwindow.cpp
     historydialog.h historydialog.cpp
     logdialog.h logdialog.cpp
-    models.h models.cpp
+    models.h
+    stationmodel.h stationmodel.cpp
+    stepmodel.h stepmodel.cpp
+    historymodel.h historymodel.cpp
+    boundedlogmodel.h boundedlogmodel.cpp
+    qualitydelegate.h qualitydelegate.cpp
+    modelpresentation.h modelpresentation.cpp
     maintenancedialog.h maintenancedialog.cpp
+    maintenancepage.h maintenancepage.cpp
+    backuprestoredialog.h backuprestoredialog.cpp
+    timeoutdialog.h timeoutdialog.cpp
+    exceptiondialog.h exceptiondialog.cpp
+    auditdialog.h auditdialog.cpp
     stationconfigurationdialog.h stationconfigurationdialog.cpp
     recipeeditordialog.h recipeeditordialog.cpp
     toolstyle.h)

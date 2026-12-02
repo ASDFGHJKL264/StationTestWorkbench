@@ -44,13 +44,11 @@ inline QPalette lightPalette()
 // 设置统一的控件风格和浅色配色；application 为当前应用。
 inline void configureApplication(QApplication &application)
 {
-    // Native dark controls cannot be mixed with the interface's fixed light surfaces.
     application.setStyle(QStringLiteral("Fusion"));
     application.setPalette(lightPalette());
 }
 
 // 返回工作台控件的统一样式规则。
-// Control behavior stays with Qt; the light palette covers every color group.
 inline QString stylesheet()
 {
     return QStringLiteral(
@@ -99,4 +97,4 @@ inline QString stylesheet()
         "QSplitter::handle { background:#dddddd; }"
         "QStatusBar { color:#555555; background:#f3f3f3; }");
 }
-} // namespace ToolStyle
+}

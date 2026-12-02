@@ -1,5 +1,6 @@
 #include "workbenchcontroller.h"
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QProcess>
 #include <QTcpServer>
 #include <QTemporaryDir>

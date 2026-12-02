@@ -59,10 +59,8 @@ class WorkbenchController final : public QObject
     void previewRecipe(int stationId, const QString &recipeVersion);
     // 请求重新读取已发布配方列表。
     void requestRecipes();
-    // 将 runId 测试报告异步导出到 path。
-    void exportReport(const QString &runId, const QString &path);
-    // 将全部历史异常 SN 异步导出到 path。
-    void exportFailedSns(const QString &path);
+    // 按组合条件异步导出全部测试明细和统计，仅输出 CSV。
+    void exportFilteredCsv(const HistoryFilter &filter, const QString &path);
     // 读取待处置任务、停用工位和最近审计记录。
     void refreshMaintenance();
     // 在独立维护线程生成一致性备份。
@@ -95,10 +93,8 @@ class WorkbenchController final : public QObject
     void logMessage(const QString &message, bool warning = false);
     // 通知后台初始化是否成功，ok 为成功状态。
     void ready(bool ok);
-    // 通知 path 报告导出的 ok 状态和 error 失败原因。
-    void reportReady(const QString &path, bool ok, const QString &error);
-    // 通知 path 清单导出的 ok 状态、count 数量及 error 失败原因。
-    void failedSnsExported(const QString &path, bool ok, qint64 count, const QString &error);
+    // 通知 CSV 导出结果，count 为匹配的测试轮次数。
+    void historyCsvExported(const QString &path, bool ok, qint64 count, const QString &error);
     // 发布维护数据和当前设置。
     void maintenanceReady(const QJsonObject &overview);
     // 提示维护操作的结果，error 标明失败。
@@ -117,6 +113,14 @@ class WorkbenchController final : public QObject
     void log(const QString &text, bool warning = false);
     // 建立维护线程和后台回报连接。
     void initializeMaintenance();
+    // 连接历史查询、报告和异常 SN 导出的后台回报。
+    void initializeHistoryConnections();
+    // 连接配方读取和发布的后台回报。
+    void initializeRecipeConnections();
+    // 连接人工结算与工位恢复的后台回报。
+    void initializeExceptionConnections();
+    // 连接备份验证和恢复的后台回报。
+    void initializeBackupConnections();
     // 统一核对管理员会话和后台可用性。
     bool requireAdministrator(QString *error, bool requireDatabase = true) const;
     // 在数据库线程写入不含敏感认证内容的操作审计。

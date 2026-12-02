@@ -32,10 +32,8 @@ class HistoryDialog final : public QDialog
     HistoryFilter historyFilter() const;
     // 条件变化后使旧分页游标失效。
     void historyFilterChanged();
-    // 以固定测试编号导出所选报告。
-    void exportSelectedReport();
-    // 导出全部历史失败产品的去重序列号。
-    void exportFailedSns();
+    // 固定当前组合条件，导出全部匹配测试、项目明细和统计。
+    void exportFilteredCsv();
     // 共享主窗口的后台服务，不拥有其生命周期。
     WorkbenchController *m_controller;
     // 保存当前历史页及所选运行的步骤。
@@ -48,20 +46,21 @@ class HistoryDialog final : public QDialog
     QTableView *m_historyView, *m_historyStepView;
     // 输入完整产品序列号。
     QLineEdit *m_historyFilter;
-    // 选择工位和质量判定条件。
-    QComboBox *m_historyStation, *m_historyVerdict;
+    // 选择工位、质量判定和不可变配方版本。
+    QComboBox *m_historyStation, *m_historyVerdict, *m_historyRecipe;
     // 控制起止日期是否参与查询。
     QCheckBox *m_historyFromEnabled, *m_historyToEnabled;
     // 保存按本地日历选择的日期边界。
     QDateEdit *m_historyFromDate, *m_historyToDate;
-    // 查询、翻页及两种导出入口。
-    QPushButton *m_query, *m_older, *m_export, *m_exportFailedSns;
+    // 查询、翻页及统一 CSV 导出入口。
+    QPushButton *m_query, *m_older, *m_export;
     // 显示当前页数量、所选身份和操作结果。
     QLabel *m_historySummary, *m_historyDetail, *m_status;
     // 保存后台可用性及当前查询、导出任务状态。
     bool m_backendReady = false, m_historyBusy = false, m_hasOlder = false;
-    // 标记报告和异常序列号导出是否在途。
-    bool m_reportBusy = false, m_failedSnsBusy = false;
+    // 标记文件选择或 CSV 导出在途，并关联本次导出回报。
+    bool m_exportBusy = false;
+    QString m_exportPath;
     // 固定本页查询条件，供分页及迟到回报核对。
     HistoryFilter m_queryFilter;
 };

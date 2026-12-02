@@ -1,9 +1,8 @@
 #include "mainwindow.h"
 #include "workbenchcontroller.h"
 #include "simulation/device/stationserver.h"
-#include "repository.h"
-#include "domain.h"
-#include <QtTest>
+#include <QTest>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QLineEdit>
 #include <QPushButton>
@@ -90,14 +89,18 @@ class WindowSimulatorTests final : public QObject
         QCOMPARE(view["verdict"].toString(), QString("PASS"));
         QCOMPARE(steps->model()->rowCount(), 3);
         QTRY_VERIFY(history->model()->rowCount() >= 1);
-        // 记录单次测试报告导出的完成通知。
-        QSignalSpy report(controller, &WorkbenchController::reportReady);
-        // 指定本次 HTML 测试报告的输出位置。
-        const auto reportPath = directory.filePath("window-report.html");
-        controller->exportReport(view["runId"].toString(), reportPath);
+        // 组合条件导出同一产品的测试明细及统计。
+        QSignalSpy report(controller, &WorkbenchController::historyCsvExported);
+        const auto reportPath = directory.filePath("window-report.csv");
+        HistoryFilter reportFilter;
+        reportFilter.sn = "UI-BOARD-001";
+        reportFilter.stationId = 1;
+        reportFilter.recipeVersion = view["recipeVersion"].toString();
+        controller->exportFilteredCsv(reportFilter, reportPath);
         QTRY_VERIFY(!report.isEmpty());
         QVERIFY(report.last()[1].toBool());
-        // 打开已导出的 HTML 报告以核对产品序列号。
+        QCOMPARE(report.last()[2].toLongLong(), 1);
+        // 打开已导出的 CSV 以核对产品序列号。
         QFile exported(reportPath);
         QVERIFY(exported.open(QIODevice::ReadOnly));
         QVERIFY(exported.readAll().contains("UI-BOARD-001"));
