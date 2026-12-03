@@ -80,6 +80,8 @@ class TestEngine final : public QObject
     {
         // 保存该工位的编号和服务器连接配置。
         StationEndpoint endpoint;
+        // 未配置的恢复工位仅保留离线占用，不尝试建立网络连接。
+        bool connectionConfigured = true;
         // 持有该工位专用的 TCP 连接。
         QTcpSocket *socket = nullptr;
         // 解析该连接收到的拆分或粘连报文。
@@ -170,6 +172,8 @@ class TestEngine final : public QObject
     void receiveRunState(Link &link, const QJsonObject &message);
     // 处理 link 的 result 终态，校验身份后申请归档。
     void terminal(Link &link, const QJsonObject &result);
+    // 判断归档结果是否仍属于当前显示任务，优先保护新运行身份。
+    bool isCurrentRun(const Link &link, const QString &runId) const;
     // 返回 link 当前允许核对的测试编号，无可核对任务时返回空。
     QString reconciliationRunId(const Link &link) const;
     // 判断 link 是否存在可手动核对且已过冷却期的任务。

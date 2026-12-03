@@ -293,6 +293,20 @@ class WindowTests final : public QObject
         QCOMPARE(run->value(), 180);
         QCOMPARE(step->value(), 45);
 
+        // 配置路径被占用时保存失败，后续真实维护刷新仍须保留草稿。
+        const auto settingsPath = directory.filePath("maintenance/runtime.json");
+        QVERIFY(QDir().mkpath(settingsPath));
+        QSignalSpy notices(window.controller(), &WorkbenchController::maintenanceMessage);
+        QTest::mouseClick(save, Qt::LeftButton);
+        QVERIFY(!notices.isEmpty() && notices.last().at(1).toBool());
+        overview.clear();
+        window.controller()->refreshMaintenance();
+        QTRY_VERIFY(!overview.isEmpty());
+        QCOMPARE(run->value(), 180);
+        QCOMPARE(step->value(), 45);
+        QCOMPARE(overview.last().at(0).toJsonObject().value("runTimeoutSeconds").toInt(), 120);
+        QVERIFY(QDir().rmdir(settingsPath));
+
         overview.clear();
         QTest::mouseClick(save, Qt::LeftButton);
         QTRY_VERIFY(!overview.isEmpty() &&
@@ -416,6 +430,113 @@ class WindowTests final : public QObject
         });
         QVERIFY(window.close());
         QVERIFY(!editor->isVisible());
+    }
+
+    // 恢复切换须先确认草稿；取消后原后台和重试入口继续可用。
+    void restoredDatabaseActivationProtectsDraftBeforeChangingData()
+    {
+        QTemporaryDir directory;
+        const auto original = directory.filePath("original");
+        MainWindow window(original, {});
+        auto *controller = window.controller();
+        QSignalSpy backups(controller, &WorkbenchController::backupFinished),
+            restores(controller, &WorkbenchController::restoreFinished),
+            restarts(controller, &WorkbenchController::restartRequested);
+        window.show();
+        auto *query = window.findChild<QPushButton *>("queryHistoryButton");
+        QTRY_VERIFY(query->isEnabled());
+        // 等自动备份完成，避免测试操作与后台任务争用。
+        QTRY_VERIFY_WITH_TIMEOUT(!backups.isEmpty(), 15000);
+        QVERIFY(backups.last().at(1).toBool());
+        QString error;
+        QVERIFY2(controller->configureAdministrator("restart-editor", "TemporaryRestart#2026",
+                                                    "TemporaryRestart#2026", &error), qPrintable(error));
+        const auto backupPath = directory.filePath("restart-source.sqlite");
+        backups.clear();
+        controller->backupDatabase(backupPath);
+        QTRY_VERIFY_WITH_TIMEOUT(!backups.isEmpty(), 15000);
+        QVERIFY2(backups.last().at(1).toBool(), qPrintable(backups.last().at(2).toString()));
+
+        // 通过正式维护窗口接收恢复目录，并使用实际“切换并重启”按钮。
+        auto *maintenance = openWindow(window, "openMaintenanceAction", "maintenanceDialog");
+        QVERIFY(maintenance);
+        QTest::mouseClick(maintenance->findChild<QPushButton *>("openDataMaintenanceButton"), Qt::LeftButton);
+        auto *activate = maintenance->findChild<QPushButton *>("maintenanceActivateButton");
+        const auto restored = directory.filePath("restored");
+        controller->restoreDatabase(backupPath, restored);
+        QTRY_VERIFY_WITH_TIMEOUT(!restores.isEmpty(), 15000);
+        QVERIFY2(restores.last().at(1).toBool(), qPrintable(restores.last().at(2).toString()));
+        QTRY_VERIFY(activate->isEnabled());
+
+        QTest::mouseClick(window.findChild<QPushButton *>("openRecipeEditorButton"), Qt::LeftButton);
+        auto *editor = window.findChild<RecipeEditorDialog *>();
+        auto *name = editor->findChild<QLineEdit *>("recipeNameInput");
+        name->setText(QStringLiteral("保留这份未发布草稿"));
+        bool discardDraft = false;
+        int draftPrompts = 0;
+        QTimer answers;
+        connect(&answers, &QTimer::timeout, &window, [&]
+                {
+                    for (auto *widget : QApplication::topLevelWidgets())
+                    {
+                        auto *message = qobject_cast<QMessageBox *>(widget);
+                        if (!message || !message->isVisible())
+                            continue;
+                        if (message->windowTitle() == QStringLiteral("切换数据库"))
+                            message->button(QMessageBox::Yes)->click();
+                        else if (message->windowTitle() == QStringLiteral("退出工作台"))
+                        {
+                            ++draftPrompts;
+                            message->button(discardDraft ? QMessageBox::Yes : QMessageBox::No)->click();
+                        }
+                    }
+                });
+        answers.start(5);
+        QTest::mouseClick(activate, Qt::LeftButton);
+        QTRY_COMPARE(draftPrompts, 1);
+        QTRY_VERIFY(activate->isEnabled());
+        QCOMPARE(restarts.size(), 0);
+        QVERIFY(!QFileInfo::exists(QDir(original).filePath("maintenance/active-data-dir.json")));
+        QVERIFY(!QFileInfo::exists(QDir(restored).filePath("maintenance/restored-from.json")));
+        QCOMPARE(name->text(), QStringLiteral("保留这份未发布草稿"));
+        QVERIFY(query->isEnabled());
+        // 取消后不仅窗口还在，真实数据库请求也应继续完成。
+        QSignalSpy recipes(controller, &WorkbenchController::recipesReady),
+            history(controller, &WorkbenchController::historyReady);
+        controller->requestRecipes();
+        controller->refreshHistory();
+        QTRY_VERIFY(!recipes.isEmpty() && !history.isEmpty());
+
+        discardDraft = true;
+        QTest::mouseClick(activate, Qt::LeftButton);
+        QTRY_COMPARE(restarts.size(), 1);
+        QCOMPARE(draftPrompts, 2);
+        QCOMPARE(QFileInfo(RuntimeConfiguration::resolveDataDirectory(original, &error)).canonicalFilePath(),
+                 QFileInfo(restored).canonicalFilePath());
+        QVERIFY(window.close());
+        // 成功激活已确认过草稿，最终关闭不能再次询问或取消。
+        QCOMPARE(draftPrompts, 2);
+        QVERIFY(!editor->isVisible());
+        answers.stop();
+    }
+
+    // 恢复补入的离线工位应完整显示，且不能作为普通新测试入口。
+    void recoveredOfflineStationExpandsBoardWithoutEnablingStart()
+    {
+        QTemporaryDir directory;
+        MainWindow window(directory.path(), {{1, "127.0.0.1", 49531}});
+        window.show();
+        auto *table = window.findChild<QTableView *>("stationView");
+        QVERIFY(table);
+        const auto originalHeight = table->height();
+        window.controller()->stationUpdated({{"stationId", 3}, {"runId", "unconfigured-recovery"},
+                                             {"sn", "RECOVERY-SN"}, {"online", false},
+                                             {"execution", QStringLiteral("恢复工位未配置")},
+                                             {"verdict", "UNKNOWN"}, {"canStart", false}});
+        QCOMPARE(table->model()->rowCount(), 2);
+        QVERIFY(table->height() > originalHeight);
+        table->selectRow(1);
+        QVERIFY(!window.findChild<QPushButton *>("startButton")->isEnabled());
     }
 
     // 验证配置窗口整体校验、保存、本机重读及关闭复用。

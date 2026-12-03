@@ -73,21 +73,21 @@ void WorkbenchController::retryReconciliation(int stationId)
                                   { engine->retryReconciliation(stationId); });
 }
 
-void WorkbenchController::setExecutionTimeouts(int runSeconds, int stepSeconds)
+bool WorkbenchController::setExecutionTimeouts(int runSeconds, int stepSeconds)
 {
     // 接收期限设置的权限或写入错误。
     QString error;
     if (!requireAdministrator(&error))
     {
         maintenanceNotice(error, true);
-        return;
+        return false;
     }
     // 保存校验通过后的新测试期限。
     const RuntimeConfiguration::ExecutionLimits limits{runSeconds, stepSeconds};
     if (!RuntimeConfiguration::saveLimits(m_dataDirectory, limits, &error))
     {
         maintenanceNotice(error, true);
-        return;
+        return false;
     }
     m_executionLimits = limits;
     QMetaObject::invokeMethod(
@@ -97,4 +97,5 @@ void WorkbenchController::setExecutionTimeouts(int runSeconds, int stepSeconds)
           QStringLiteral("整轮%1秒；步骤%2秒；仅对新测试生效").arg(runSeconds).arg(stepSeconds));
     maintenanceNotice(QStringLiteral("测试时限已保存，将从下一次新测试开始生效"), false);
     refreshMaintenance();
+    return true;
 }

@@ -73,6 +73,8 @@ class MainWindow final : public QMainWindow
     QJsonArray m_recipes;
     // 标记后台是否已初始化成功。
     bool m_backendReady = false;
+    // 恢复激活已完成关闭确认，最终退出时不再次询问同一份草稿。
+    bool m_restartApproved = false;
     // 隐藏后复用历史及日志窗口，缓存不随关窗丢失。
     HistoryDialog *m_historyDialog;
     // 复用独立日志窗口并保留隐藏期间的记录。

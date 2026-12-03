@@ -8,6 +8,7 @@
 #include <QList>
 #include <QHash>
 #include <memory>
+#include <functional>
 #include "runtimeconfiguration.h"
 
 class TestEngine;
@@ -42,6 +43,8 @@ class WorkbenchController final : public QObject
     bool loginAdministrator(const QString &user, const QString &password, QString *error);
     // 清除当前管理员会话。
     void logoutAdministrator();
+    // 注册界面的重启确认，在激活恢复目录前保护未保存的编辑。
+    void setRestartGuard(std::function<bool()> guard);
   public slots:
     // 以 sn 产品和 recipeVersion 配方在 stationId 工位启动一次新测试。
     void startTest(int stationId, const QString &sn, const QString &recipeVersion);
@@ -77,7 +80,7 @@ class WorkbenchController final : public QObject
     // 经设备复位确认后，恢复已停用工位的连接资格。
     void resumeStation(int stationId, const QString &reason, bool confirmedReset);
     // 保存之后新测试使用的整轮和步骤期限。
-    void setExecutionTimeouts(int runSeconds, int stepSeconds);
+    bool setExecutionTimeouts(int runSeconds, int stepSeconds);
   signals:
     // 向界面转发 station 工位状态快照。
     void stationUpdated(const QJsonObject &station);
@@ -184,6 +187,8 @@ class WorkbenchController final : public QObject
     bool m_automaticBackup = false;
     // 区分新库生成与已恢复目录的激活门禁。
     bool m_switchingDatabase = false;
+    // 在本线程询问界面是否可重启，后台控制器不依赖 Widgets。
+    std::function<bool()> m_restartGuard;
     // 对低空间警告限频，避免刷屏。
     qint64 m_lastSpaceWarning = 0;
 };

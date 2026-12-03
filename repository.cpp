@@ -217,7 +217,8 @@ void Repository::initialize(const QString &path)
             }
         // 取得内置配方，首次启动时发布并核对已有版本内容。
         const auto recipe = Domain::defaultRecipe();
-        q.prepare("INSERT OR IGNORE INTO recipes VALUES(?,?,?,?,?)");
+        q.prepare("INSERT OR IGNORE INTO recipes(version,name,recipe_json,sha256,published_at) "
+                  "VALUES(?,?,?,?,?)");
         q.addBindValue(recipe["version"].toString());
         q.addBindValue(recipe["name"].toString());
         q.addBindValue(json(recipe));

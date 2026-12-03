@@ -12,6 +12,7 @@
 #include <QStorageInfo>
 #include <QTimer>
 #include <QUuid>
+#include <utility>
 
 namespace
 {
@@ -216,6 +217,11 @@ void WorkbenchController::restoreDatabase(const QString &path, const QString &di
     m_restoreActor = adminActor();
     QMetaObject::invokeMethod(m_engine, &TestEngine::prepareRestore);
 }
+void WorkbenchController::setRestartGuard(std::function<bool()> guard)
+{
+    m_restartGuard = std::move(guard);
+}
+
 void WorkbenchController::activateRestoredDatabase(const QString &directory)
 {
     // 接收切换权限与目标校验错误。
@@ -245,6 +251,15 @@ void WorkbenchController::activateRestoredDatabase(const QString &directory)
                         m_restoreInFlight = false;
                         m_switchingDatabase = false;
                         maintenanceNotice(failure, true);
+                        return;
+                    }
+                    // 草稿确认会运行嵌套事件循环；在门禁冻结后、写切换指向前完成确认。
+                    if (m_restartGuard && !m_restartGuard())
+                    {
+                        m_restoreInFlight = false;
+                        m_switchingDatabase = false;
+                        QMetaObject::invokeMethod(m_engine, &TestEngine::finishRestorePause);
+                        maintenanceNotice(QStringLiteral("已取消切换，当前数据和后台继续使用"), true);
                         return;
                     }
                     if (!activateRecoveredData(m_dataDirectory, directory, actor, &failure))

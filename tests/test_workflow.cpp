@@ -1,6 +1,7 @@
 #include "workbenchcontroller.h"
 #include "framecodec.h"
 #include "testengine.h"
+#include "repository.h"
 #include "domain.h"
 #include <QTest>
 #include <QSignalSpy>
@@ -172,6 +173,199 @@ class WorkflowTests : public QObject
 {
     Q_OBJECT
   private slots:
+    // 已结算的未知运行收到迟到终态后，更新真实归档并继续保护下一轮身份。
+    void lateTerminalAfterSuccessfulUnknownRefreshesArchiveAndProtectsNextRun()
+    {
+        QTemporaryDir directory;
+        Peer peer(1);
+        peer.automatic = false;
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        QJsonObject view;
+        WorkbenchController controller;
+        connect(&controller, &WorkbenchController::stationUpdated, this,
+                [&](const QJsonObject &row) { view = row; });
+        QSignalSpy history(&controller, &WorkbenchController::historyReady);
+        controller.initialize(directory.path(), {{1, "127.0.0.1", peer.serverPort()}});
+        QTRY_VERIFY(view["canStart"].toBool());
+        controller.startTest(1, "LATE-AFTER-UNKNOWN", "demo-5v-v1");
+        QTRY_COMPARE(peer.starts, 1);
+        peer.finish("completed", false);
+        const auto oldResult = peer.result;
+        peer.reportUnknown = true;
+        peer.socket->abort();
+        QTRY_VERIFY_WITH_TIMEOUT(view["canStart"].toBool() &&
+                                    view["verdict"].toString() == "UNKNOWN", 7000);
+        peer.reportUnknown = false;
+        peer.dropAcks = 1;
+        peer.send("terminal", {{"result", oldResult}});
+        QTRY_COMPARE(peer.acks, 1);
+        QVERIFY(view["stored"].toBool());
+        QCOMPARE(view["verdict"].toString(), QString("PASS"));
+        QVERIFY(!view["canStart"].toBool());
+        QTRY_VERIFY(view["canStart"].toBool() && peer.acknowledged);
+        QVERIFY(peer.acks >= 2);
+        controller.refreshHistory("LATE-AFTER-UNKNOWN");
+        QTRY_VERIFY(!history.isEmpty() && history.last()[0].toJsonArray().size() == 1);
+        QCOMPARE(history.last()[0].toJsonArray().first().toObject()["verdict"].toString(),
+                 QString("PASS"));
+
+        controller.startTest(1, "NEXT-RUN", "demo-5v-v1");
+        QTRY_COMPARE(peer.starts, 2);
+        const auto nextId = view["runId"].toString();
+        peer.send("terminal", {{"result", oldResult}});
+        QTest::qWait(150);
+        QCOMPARE(view["runId"].toString(), nextId);
+        QCOMPARE(view["sn"].toString(), QString("NEXT-RUN"));
+        QCOMPARE(view["verdict"].toString(), QString("PENDING"));
+        QVERIFY(!view["stored"].toBool());
+        QVERIFY(!view["canStart"].toBool());
+        controller.cancelTest(1);
+        QTRY_VERIFY(view["stored"].toBool() && view["canStart"].toBool());
+        QCOMPARE(view["verdict"].toString(), QString("CANCELLED"));
+        controller.shutdown();
+    }
+
+    // 核对旧本地任务为未知，只释放该编号，保留设备正在执行的另一轮占用。
+    void unknownLocalRecoveryPreservesDifferentRemoteOccupancy()
+    {
+        QTemporaryDir directory;
+        const auto oldRun = engineRequest("LOCAL-OLD-A");
+        {
+            Repository repository;
+            QSignalSpy ready(&repository, &Repository::initialized);
+            QSignalSpy reserved(&repository, &Repository::runReserved);
+            repository.initialize(directory.filePath("data/workbench.db"));
+            QVERIFY(ready.first()[0].toBool());
+            repository.reserveRun(oldRun);
+            QVERIFY(reserved.first()[1].toBool());
+        }
+        Peer peer(1);
+        peer.automatic = false;
+        peer.run = engineRequest("REMOTE-BUSY-B");
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        QJsonObject view;
+        WorkbenchController controller;
+        connect(&controller, &WorkbenchController::stationUpdated, this,
+                [&](const QJsonObject &row) { view = row; });
+        QSignalSpy history(&controller, &WorkbenchController::historyReady);
+        controller.initialize(directory.path(), {{1, "127.0.0.1", peer.serverPort()}});
+        QTRY_VERIFY_WITH_TIMEOUT(peer.queries >= 2, 6000);
+        QCOMPARE(view["runId"].toString(), QString("REMOTE-BUSY-B"));
+        QVERIFY(view["busy"].toBool());
+        QVERIFY(!view["canStart"].toBool());
+        QVERIFY(view["execution"].toString().contains(QStringLiteral("保持占用")));
+        controller.startTest(1, "REJECT-WHILE-REMOTE-BUSY", "demo-5v-v1");
+        QTest::qWait(150);
+        QCOMPARE(peer.starts, 0);
+        controller.refreshHistory("LOCAL-OLD-A");
+        QTRY_VERIFY(!history.isEmpty() && history.last()[0].toJsonArray().size() == 1);
+        QCOMPARE(history.last()[0].toJsonArray().first().toObject()["verdict"].toString(),
+                 QString("UNKNOWN"));
+        QCOMPARE(peer.run["runId"].toString(), QString("REMOTE-BUSY-B"));
+        controller.shutdown();
+    }
+
+    // 旧归档和回报不能清除另一轮恢复任务的步骤时限或覆盖其显示身份。
+    void unrelatedRemoteTerminalPreservesActiveRecoveryAndTimeout()
+    {
+        QTemporaryDir directory;
+        const auto oldRun = engineRequest("ARCHIVE-OLD-A");
+        const auto currentRun = engineRequest("RECOVER-CURRENT-B");
+        Repository repository;
+        QSignalSpy ready(&repository, &Repository::initialized);
+        repository.initialize(directory.filePath("audit.db"));
+        QVERIFY(ready.first()[0].toBool());
+        repository.reserveRun(oldRun);
+        repository.markInterrupted(oldRun["runId"].toString(), "original device record absent");
+        repository.reserveRun(currentRun);
+        Peer peer(1);
+        peer.automatic = false;
+        peer.ignoreCancellation = true;
+        peer.dropQueries = 1000;
+        peer.run = oldRun;
+        peer.finish("completed", false);
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        TestEngine engine;
+        engine.configureTimeouts(3000, 700);
+        QJsonObject view;
+        connect(&engine, &TestEngine::stationUpdated, this,
+                [&](const QJsonObject &row) { view = row; });
+        connect(&engine, &TestEngine::saveRequested, &repository, &Repository::saveResult);
+        connect(&repository, &Repository::resultSaved, &engine, &TestEngine::resultSaved);
+        QSignalSpy saved(&repository, &Repository::resultSaved);
+        engine.initialize({{1, "127.0.0.1", peer.serverPort()}}, QJsonArray{currentRun});
+        QTRY_VERIFY(view["online"].toBool());
+        peer.send("terminal", {{"result", peer.result}});
+        QTRY_COMPARE(saved.size(), 1);
+        QVERIFY(saved.first()[1].toBool());
+        QCOMPARE(view["runId"].toString(), QString("RECOVER-CURRENT-B"));
+        QVERIFY(!view["stored"].toBool());
+        QVERIFY(!view["canStart"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(view["timedOut"].toBool(), 2500);
+        QCOMPARE(view["runId"].toString(), QString("RECOVER-CURRENT-B"));
+        engine.shutdown();
+    }
+
+    // 缩减启动工位后仍保留离线恢复项，并允许人工结算释放其SN。
+    void missingConfiguredStationRemainsVisibleAndManuallyResolvable()
+    {
+        QTemporaryDir directory;
+        auto oldRun = engineRequest("MISSING-STATION-3");
+        oldRun["stationId"] = 3;
+        const auto database = directory.filePath("audit.db");
+        {
+            Repository seed;
+            seed.initialize(database);
+            QSignalSpy reserved(&seed, &Repository::runReserved);
+            seed.reserveRun(oldRun);
+            QVERIFY(reserved.first()[1].toBool());
+        }
+        Repository repository;
+        QSignalSpy recovery(&repository, &Repository::recoverableRuns);
+        QSignalSpy reserved(&repository, &Repository::runReserved);
+        repository.initialize(database);
+        QCOMPARE(recovery.size(), 1);
+        TestEngine engine;
+        QHash<int, QJsonObject> views;
+        connect(&engine, &TestEngine::stationUpdated, this,
+                [&](const QJsonObject &row) { views[row["stationId"].toInt()] = row; });
+        Peer peer(1);
+        QVERIFY(peer.listen(QHostAddress::LocalHost, 0));
+        engine.initialize({{1, "127.0.0.1", peer.serverPort()}}, recovery.first()[0].toJsonArray());
+        QVERIFY(views.contains(3));
+        QVERIFY(!views[3]["online"].toBool());
+        QVERIFY(!views[3]["connectionConfigured"].toBool());
+        QVERIFY(views[3]["canManualDisposition"].toBool());
+        QVERIFY(views[3]["execution"].toString().contains(QStringLiteral("未配置")));
+        QSignalSpy restore(&engine, &TestEngine::restorePrepared);
+        engine.prepareRestore();
+        QVERIFY(!restore.last()[0].toBool());
+        auto nextRun = engineRequest("RETRY-MISSING-SN");
+        nextRun["sn"] = oldRun["sn"];
+        repository.reserveRun(nextRun);
+        QVERIFY(!reserved.last()[1].toBool());
+        connect(&engine, &TestEngine::manualDispositionPrepared, this,
+                [&](int station, const QString &id, bool ok, const QString &)
+                {
+                    if (ok)
+                        repository.resolveManually(station, id, "audit", "confirmed stopped", true);
+                });
+        connect(&repository, &Repository::manualDispositionSaved,
+                &engine, &TestEngine::manualDispositionRecorded);
+        engine.prepareManualDisposition(3, oldRun["runId"].toString());
+        QVERIFY(views[3]["manualResolved"].toBool());
+        QVERIFY(views[3]["safetySuspended"].toBool());
+        repository.reserveRun(nextRun);
+        QVERIFY(reserved.last()[1].toBool());
+        repository.resumeStation(3, "audit", "device reset confirmed");
+        engine.resumeStation(3);
+        QVERIFY(!views[3]["connectionConfigured"].toBool());
+        QVERIFY(!views[3]["canStart"].toBool());
+        QTest::qWait(150);
+        QVERIFY(!views[3]["online"].toBool());
+        engine.shutdown();
+    }
+
     // 验证心跳正常的步骤停滞会超时，迟到真实终态仍须归档及确认。
     void stalledExecutionTimesOutButLateTerminalRemainsAuthoritative()
     {

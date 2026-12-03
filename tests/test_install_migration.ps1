@@ -55,4 +55,41 @@ if((Resolve-ActiveData $old) -ine [IO.Path]::GetFullPath($restored)) {throw 'Res
 $rejected=$false
 try {Resolve-ActiveData $old | Out-Null} catch {$rejected=$true}
 if(!$rejected) {throw 'Restore redirect loop was accepted.'}
-'PASS: locked source, verified full copy, preserved original, existing-target rejection and restored-directory redirects.'
+
+# 非迁移升级必须原样保留模拟器的自定义目录及其他连接、故障参数。
+$customSimulator=Join-Path $fixture 'custom simulator state'
+$simulatorDestination=Join-Path $stable 'simulator'
+$customArguments='--stations 4 --port 46501 --data-dir "'+$customSimulator+'" --demo-faults'
+if((Get-SimulatorShortcutArguments $customArguments '' $simulatorDestination $fixture) -cne $customArguments) {
+    throw 'An upgrade without migration changed the custom simulator data directory.'
+}
+# 未明确传数据目录时保留原先由模拟器决定默认值的行为。
+$defaultArguments='--stations 2 --port 47501'
+if((Get-SimulatorShortcutArguments $defaultArguments '' $simulatorDestination $fixture) -cne $defaultArguments) {
+    throw 'An upgrade without migration changed the simulator default arguments.'
+}
+# 只有显式迁移同一源目录时，才发布复制后的设备状态并改为新目录。
+[void][IO.Directory]::CreateDirectory((Join-Path $customSimulator 'station-1'))
+[IO.File]::WriteAllText((Join-Path $customSimulator 'station-1/pending-result.json'),'temporary unacknowledged result marker')
+$migratedArguments=Get-SimulatorShortcutArguments $customArguments $customSimulator $simulatorDestination $fixture
+if(!$migratedArguments.Contains('--data-dir "'+$simulatorDestination+'"') -or
+   !$migratedArguments.Contains('--port 46501') -or !$migratedArguments.Contains('--demo-faults')) {
+    throw 'Explicit simulator migration lost its target or unrelated arguments.'
+}
+if((Copy-VerifiedData $customSimulator $simulatorDestination -StationFilesOnly) -ne 1 -or
+   (Get-FileHash -LiteralPath (Join-Path $customSimulator 'station-1/pending-result.json')).Hash -cne
+   (Get-FileHash -LiteralPath (Join-Path $simulatorDestination 'station-1/pending-result.json')).Hash) {
+    throw 'Explicit simulator migration did not preserve pending device state.'
+}
+# 拒绝与旧入口不一致的迁移源，避免切换到未复制原状态的新目录。
+$rejected=$false
+try {Get-SimulatorShortcutArguments $customArguments (Join-Path $fixture 'another source') $simulatorDestination $fixture | Out-Null} catch {$rejected=$true}
+if(!$rejected) {throw 'A mismatched simulator migration source was accepted.'}
+# 相对数据目录按原快捷方式工作目录解释，非迁移升级仍保持原参数。
+$relativeArguments='--data-dir "custom simulator state" --stations 1'
+$relativeMigrated=Get-SimulatorShortcutArguments $relativeArguments $customSimulator $simulatorDestination $fixture
+if(!$relativeMigrated.Contains($simulatorDestination) -or
+   (Get-SimulatorShortcutArguments $relativeArguments '' $simulatorDestination $fixture) -cne $relativeArguments) {
+    throw 'Relative simulator data directories were not preserved or resolved correctly.'
+}
+'PASS: locked source, verified copy, preserved originals, redirect safety, custom simulator paths and explicit state migration.'

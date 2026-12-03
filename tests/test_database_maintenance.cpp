@@ -311,6 +311,124 @@ class DatabaseMaintenanceTests final : public QObject
         QCOMPARE(hashFile(source), sourceHash);
     }
 
+    // 兼容扩展列恢复后仍可初始化、发布、归档和人工处置，不依赖表的列数。
+    void compatibleExtensionsRemainWritableAfterRestore()
+    {
+        QTemporaryDir directory;
+        const auto source = directory.filePath("extended.db");
+        const auto backup = directory.filePath("extended.sqlite");
+        const auto restored = directory.filePath("restored");
+        {
+            Repository repository;
+            repository.initialize(source);
+            const auto original = makeRun("before-extension");
+            repository.reserveRun(original);
+            repository.saveResult(finish(original));
+        }
+        {
+            Probe probe(source);
+            QVERIFY(probe.execute("ALTER TABLE recipes ADD COLUMN note TEXT DEFAULT ''"));
+            QVERIFY(probe.execute("UPDATE recipes SET note='keep original note'"));
+            QVERIFY(probe.execute("ALTER TABLE runs ADD COLUMN note TEXT"));
+            for (const auto *table : {"results", "steps", "manual_resolutions",
+                                      "station_suspensions", "operational_events"})
+                QVERIFY(probe.execute(QStringLiteral("ALTER TABLE ") + table +
+                                      " ADD COLUMN note TEXT NOT NULL DEFAULT 'extension'"));
+        }
+        const auto sourceHash = hashFile(source);
+        DatabaseMaintenance maintenance;
+        QSignalSpy checked(&maintenance, &DatabaseMaintenance::validationFinished);
+        QSignalSpy backedUp(&maintenance, &DatabaseMaintenance::backupFinished);
+        QSignalSpy restoredResult(&maintenance, &DatabaseMaintenance::restoreFinished);
+        maintenance.validateBackup(source);
+        QVERIFY2(checked.last()[1].toBool(), qPrintable(checked.last()[2].toString()));
+        QCOMPARE(hashFile(source), sourceHash);
+        maintenance.backupDatabase(source, backup);
+        QVERIFY2(backedUp.last()[1].toBool(), qPrintable(backedUp.last()[2].toString()));
+        maintenance.restoreToDirectory(backup, restored);
+        QVERIFY2(restoredResult.last()[1].toBool(), qPrintable(restoredResult.last()[2].toString()));
+
+        const auto restoredDatabase = QDir(restored).filePath("data/workbench.db");
+        Repository reopened;
+        QSignalSpy initialized(&reopened, &Repository::initialized);
+        QSignalSpy published(&reopened, &Repository::recipePublishFinished);
+        QSignalSpy reserved(&reopened, &Repository::runReserved);
+        QSignalSpy saved(&reopened, &Repository::resultSaved);
+        QSignalSpy disposed(&reopened, &Repository::manualDispositionSaved);
+        QSignalSpy resumed(&reopened, &Repository::stationResumed);
+        reopened.initialize(restoredDatabase);
+        QVERIFY2(initialized.last()[0].toBool(), qPrintable(initialized.last()[1].toString()));
+        auto recipe = Domain::defaultRecipe();
+        recipe["version"] = "extended-schema-v2";
+        recipe["name"] = QStringLiteral("扩展列恢复后发布的配方");
+        reopened.publishRecipe(recipe);
+        QVERIFY2(published.last()[1].toBool(), qPrintable(published.last()[2].toString()));
+        auto completed = makeRun("after-extension");
+        completed["recipe"] = recipe;
+        completed["recipeVersion"] = recipe["version"];
+        reopened.reserveRun(completed);
+        QVERIFY2(reserved.last()[1].toBool(), qPrintable(reserved.last()[2].toString()));
+        reopened.saveResult(finish(completed));
+        QVERIFY2(saved.last()[1].toBool(), qPrintable(saved.last()[3].toString()));
+        QCOMPARE(saved.last()[0].toJsonObject()["verdict"].toString(), QString("PASS"));
+        const auto interrupted = makeRun("extension-manual-resolution", 2);
+        reopened.reserveRun(interrupted);
+        QVERIFY(reserved.last()[1].toBool());
+        reopened.resolveManually(2, interrupted["runId"].toString(), "audit-admin",
+                                 "confirmed device stopped", true);
+        QVERIFY2(disposed.last()[2].toBool(), qPrintable(disposed.last()[3].toString()));
+        reopened.resumeStation(2, "audit-admin", "confirmed device reset");
+        QVERIFY2(resumed.last()[1].toBool(), qPrintable(resumed.last()[2].toString()));
+        reopened.shutdown();
+        Probe probe(restoredDatabase);
+        QCOMPARE(probe.value("SELECT note FROM recipes WHERE version='demo-5v-v1'"),
+                 QString("keep original note"));
+        QCOMPARE(probe.value("SELECT note FROM recipes WHERE version='extended-schema-v2'"),
+                 QString(""));
+        QCOMPARE(probe.value("SELECT count(*) FROM results"), QString("2"));
+        QCOMPARE(probe.value("SELECT count(*) FROM steps WHERE note='extension'"), QString("6"));
+        QCOMPARE(probe.value("SELECT note FROM manual_resolutions"), QString("extension"));
+        QCOMPARE(probe.value("SELECT count(*) FROM station_suspensions"), QString("0"));
+        QCOMPARE(hashFile(source), sourceHash);
+        maintenance.validateBackup(restoredDatabase);
+        QVERIFY2(checked.last()[1].toBool(), qPrintable(checked.last()[2].toString()));
+    }
+
+    // 未知必填列不能依靠本程序未提供的值写入，验证和恢复应提前拒绝。
+    void incompatibleRequiredExtensionsAreRejected_data()
+    {
+        QTest::addColumn<QString>("definition");
+        QTest::newRow("no-default") << QString("TEXT NOT NULL");
+        QTest::newRow("null-default") << QString("TEXT NOT NULL DEFAULT NULL");
+        QTest::newRow("parenthesized-null-default") << QString("TEXT NOT NULL DEFAULT (NULL)");
+    }
+    void incompatibleRequiredExtensionsAreRejected()
+    {
+        QFETCH(QString, definition);
+        QTemporaryDir directory;
+        const auto source = directory.filePath("required-extension.db");
+        {
+            Repository repository;
+            repository.initialize(source);
+        }
+        {
+            Probe probe(source);
+            QVERIFY(probe.execute("ALTER TABLE results ADD COLUMN external_required " + definition));
+        }
+        const auto original = hashFile(source);
+        DatabaseMaintenance maintenance;
+        QSignalSpy checked(&maintenance, &DatabaseMaintenance::validationFinished);
+        QSignalSpy restored(&maintenance, &DatabaseMaintenance::restoreFinished);
+        maintenance.validateBackup(source);
+        QVERIFY(!checked.last()[1].toBool());
+        QVERIFY(checked.last()[2].toString().contains(QStringLiteral("扩展字段")));
+        const auto target = directory.filePath("must-not-publish");
+        maintenance.restoreToDirectory(source, target);
+        QVERIFY(!restored.last()[1].toBool());
+        QVERIFY(!QFileInfo::exists(QDir(target).filePath("data/workbench.db")));
+        QCOMPARE(hashFile(source), original);
+    }
+
     // 验证模式1和模式2备份均可检查并恢复，再由仓储正常升级。
     void legacyBackupsRemainRestorable()
     {

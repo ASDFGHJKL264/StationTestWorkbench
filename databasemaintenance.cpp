@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QSqlDatabase>
@@ -94,7 +95,21 @@ bool execute(QSqlQuery &query, const QString &sql, QString *error)
     return false;
 }
 
-// 检查可信表名对应的真实表及必须列，拒绝以视图冒充数据表。
+// 只接受能够确定为非空的默认值，不执行备份中的未知默认表达式。
+bool nonNullDefault(QString value)
+{
+    value = value.trimmed();
+    while (value.startsWith('(') && value.endsWith(')'))
+        value = value.mid(1, value.size() - 2).trimmed();
+    static const QRegularExpression literal(
+        QStringLiteral("^(?:'(?:[^']|'')*'|[xX]'[0-9a-fA-F]*'|"
+                       "[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|"
+                       "TRUE|FALSE|CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    return literal.match(value).hasMatch();
+}
+
+// 检查必须列和可写入的扩展列，拒绝以视图或只读生成列冒充业务字段。
 bool tableColumns(QSqlDatabase &database, const QString &table, const QStringList &required,
                   QString *error)
 {
@@ -108,12 +123,30 @@ bool tableColumns(QSqlDatabase &database, const QString &table, const QStringLis
         return false;
     }
     query.finish();
-    if (!execute(query, "PRAGMA table_info(" + table + ")", error))
+    if (!execute(query, "PRAGMA table_xinfo(" + table + ")", error))
         return false;
-    // 收集实际列名，允许旧版本存在兼容性扩展列。
+    // 保留可空或具有兼容默认值的扩展列，新增必填输入不能静默遗漏。
     QSet<QString> columns;
     while (query.next())
-        columns.insert(query.value(1).toString());
+    {
+        const auto column = query.value(1).toString();
+        columns.insert(column);
+        if (required.contains(column))
+        {
+            if (query.value(6).toInt() != 0)
+            {
+                *error = QStringLiteral("备份业务字段不是可写入的普通列：") + table + "." + column;
+                return false;
+            }
+        }
+        else if (query.value(5).toInt() != 0 ||
+                 (query.value(3).toBool() &&
+                  (query.value(4).isNull() || !nonNullDefault(query.value(4).toString()))))
+        {
+            *error = QStringLiteral("备份扩展字段需要程序未提供的主键或必填值：") + table + "." + column;
+            return false;
+        }
+    }
     for (const auto &column : required)
         if (!columns.contains(column))
         {
@@ -361,19 +394,19 @@ bool validate(const QString &path, QString *error)
         return false;
     }
     query.finish();
+    // 不同旧模式所需列一次性核对，避免把同表的已知字段误当成扩展列。
+    QStringList runColumns{"id", "run_id", "station_id", "sn", "recipe_version", "request_json",
+                           "execution", "verdict", "started_at", "finished_at", "reason"};
+    if (version >= 2)
+        runColumns.append("recovery_pending");
     if (!tableColumns(connection.db, "recipes",
                       {"version", "name", "recipe_json", "sha256", "published_at"}, error) ||
-        !tableColumns(connection.db, "runs",
-                      {"id", "run_id", "station_id", "sn", "recipe_version", "request_json",
-                       "execution", "verdict", "started_at", "finished_at", "reason"},
-                      error) ||
+        !tableColumns(connection.db, "runs", runColumns, error) ||
         !tableColumns(connection.db, "results", {"run_id", "envelope_json", "verdict"}, error) ||
         !tableColumns(connection.db, "steps",
                       {"run_id", "step_index", "step_id", "label", "unit", "min_value", "max_value",
                        "value", "passed"},
                       error))
-        return false;
-    if (version >= 2 && !tableColumns(connection.db, "runs", {"recovery_pending"}, error))
         return false;
     if (version >= 3 &&
         (!tableColumns(connection.db, "manual_resolutions",

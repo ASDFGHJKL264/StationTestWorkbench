@@ -173,7 +173,8 @@ void RunStore::saveResult(const QJsonObject &result)
                 const auto s = evaluated[i].toObject();
                 // 向步骤表插入一条完整追溯明细。
                 QSqlQuery step(m_db);
-                step.prepare("INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?)");
+                step.prepare("INSERT INTO steps(run_id,step_index,step_id,label,unit,min_value,"
+                             "max_value,value,passed) VALUES(?,?,?,?,?,?,?,?,?)");
                 step.addBindValue(result["runId"].toString());
                 step.addBindValue(int(i));
                 step.addBindValue(s["stepId"].toString());

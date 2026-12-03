@@ -48,7 +48,14 @@ try {
     $ctest=Join-Path (Split-Path $CMake -Parent) 'ctest.exe'
     # 当前构建目录中已注册的自动测试清单。
     $registered=(& $ctest --test-dir $build --show-only=json-v1 | ConvertFrom-Json).tests
+    if($LASTEXITCODE -ne 0) {throw 'Cannot enumerate registered tests.'}
     foreach($test in $registered) {
-        Select-String -LiteralPath (Join-Path $build ($test.name+'-results.txt')) -Encoding UTF8 -Pattern 'Totals:|batch|metrics|maximum|cycles'
+        # QtTest有独立文本报告；PowerShell等测试输出由CTest的JUnit报告保存。
+        $report=Join-Path $build ($test.name+'-results.txt')
+        if(Test-Path -LiteralPath $report -PathType Leaf) {
+            Select-String -LiteralPath $report -Encoding UTF8 -Pattern 'Totals:|batch|metrics|maximum|cycles'
+        } else {
+            Write-Output ($test.name+': CTest passed; output is in test-results.xml.')
+        }
     }
 } finally { $env:PATH=$oldPath;$env:WORKBENCH_BATCH_RUNS=$oldRuns }

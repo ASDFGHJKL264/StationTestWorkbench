@@ -17,16 +17,36 @@ void TestEngine::initialize(const QList<StationEndpoint> &endpoints, const QJson
     Q_ASSERT(QThread::currentThread() == thread());
     if (m_timer)
         return;
-    for (const auto &ep : endpoints)
+    // 补齐没有连接配置的恢复/停用工位，让占用仍可见且可人工处置。
+    QList<StationEndpoint> stations;
+    QSet<int> configuredStations;
+    for (const auto &endpoint : endpoints)
+        if (endpoint.stationId >= 1 && endpoint.stationId <= 4 &&
+            !endpoint.host.isEmpty() && endpoint.port)
+        {
+            configuredStations.insert(endpoint.stationId);
+            stations.append(endpoint);
+        }
+    QSet<int> offlineStations = m_suspendedStations;
+    for (const auto &item : recovery)
     {
-        if (ep.stationId < 1 || ep.stationId > 4 || ep.host.isEmpty() || !ep.port ||
-            m_links.count(ep.stationId))
+        const auto run = item.toObject();
+        if (Domain::validateRun(run) && !m_closedRunIds.contains(run["runId"].toString()))
+            offlineStations.insert(run["stationId"].toInt());
+    }
+    for (const auto station : offlineStations)
+        if (!configuredStations.contains(station))
+            stations.append({station, {}, 0});
+    for (const auto &ep : stations)
+    {
+        if (ep.stationId < 1 || ep.stationId > 4 || m_links.count(ep.stationId))
             continue;
         // 创建并独占管理该工位的连接状态对象。
         auto owned = std::make_unique<Link>();
         // 临时引用连接对象，供后续 socket 回调访问。
         auto *l = owned.get();
         l->endpoint = ep;
+        l->connectionConfigured = configuredStations.contains(ep.stationId);
         l->safetySuspended = m_suspendedStations.contains(ep.stationId);
         l->socket = new QTcpSocket(this);
         l->socket->setReadBufferSize(128 * 1024);
@@ -117,9 +137,12 @@ void TestEngine::initialize(const QList<StationEndpoint> &endpoints, const QJson
                     }
                 });
         m_links.emplace(ep.stationId, std::move(owned));
-        publish(*l, l->safetySuspended ? QStringLiteral("工位已停用") : QString(),
-                l->safetySuspended ? QStringLiteral("管理员确认设备复位后，才能恢复工位接入")
-                                   : QString());
+        publish(*l, !l->connectionConfigured ? QStringLiteral("未配置连接，保留离线占用")
+                     : l->safetySuspended ? QStringLiteral("工位已停用") : QString(),
+                !l->connectionConfigured
+                    ? QStringLiteral("本次启动未配置该工位；可在确认设备停止后人工结算，或恢复原工位配置后重新启动")
+                    : l->safetySuspended
+                          ? QStringLiteral("管理员确认设备复位后，才能恢复工位接入") : QString());
     }
     m_timer = new QTimer(this);
     m_timer->setInterval(100);
@@ -135,6 +158,7 @@ void TestEngine::publish(Link &l, const QString &execution, const QString &detai
     if (!detail.isNull())
         l.view["detail"] = detail;
     l.view["online"] = l.online;
+    l.view["connectionConfigured"] = l.connectionConfigured;
     // 标记该工位是否仍有等待数据库提交的终态。
     bool pending = false;
     for (const auto &item : m_results)
@@ -226,6 +250,8 @@ void TestEngine::tick()
             l.interruptionWriting = true;
             emit interrupted(l.run.value("runId").toString(), l.interruptionReason);
         }
+        if (!l.connectionConfigured)
+            continue;
         if (l.socket->state() == QAbstractSocket::UnconnectedState)
         {
             if (now >= l.reconnectAt)

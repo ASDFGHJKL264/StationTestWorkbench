@@ -46,8 +46,9 @@ TimeoutDialog::TimeoutDialog(WorkbenchController *controller, QWidget *parent)
                     emit messageRequested(QStringLiteral("每步骤上限不能超过整轮测试上限。"), true);
                     return;
                 }
-                m_timeoutDirty = false;
-                m_controller->setExecutionTimeouts(m_runSeconds->value(), m_stepSeconds->value());
+                // 仅在配置实际保存成功后解除草稿保护。
+                if (m_controller->setExecutionTimeouts(m_runSeconds->value(), m_stepSeconds->value()))
+                    m_timeoutDirty = false;
             });
 }
 

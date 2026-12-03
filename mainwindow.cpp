@@ -76,6 +76,10 @@ MainWindow::MainWindow(const QString &dataDirectory, const QList<StationEndpoint
       m_logDialog(new LogDialog(m_controller, this)),
       m_recipeEditorDialog(new RecipeEditorDialog(m_controller, this))
 {
+    m_controller->setRestartGuard(
+        [this] { return m_recipeEditorDialog->confirmApplicationClose(); });
+    connect(m_controller, &WorkbenchController::restartRequested, this,
+            [this] { m_restartApproved = true; });
     // 保存连接配置读取失败的原因，损坏时暂停接入并打开修复窗口。
     QString connectionError;
     // 已保存的连接优先于启动脚本提供的初始地址。
@@ -113,6 +117,11 @@ MainWindow::MainWindow(const QString &dataDirectory, const QList<StationEndpoint
             [this](const QJsonObject &snapshot)
             {
                 m_stations->updateStation(snapshot);
+                // 恢复任务可能补入未配置的离线工位，按实际行数显示全部占用。
+                m_stationView->setFixedHeight(m_stationView->horizontalHeader()->sizeHint().height() +
+                                              qBound(1, m_stations->rowCount(), 4) *
+                                                  m_stationView->verticalHeader()->defaultSectionSize() +
+                                              4);
                 if (!m_stationView->currentIndex().isValid() && m_stations->rowCount())
                     m_stationView->selectRow(0);
                 if (selectedStationId() == snapshot["stationId"].toInt())
@@ -184,6 +193,7 @@ MainWindow::MainWindow(const QString &dataDirectory, const QList<StationEndpoint
 // 停止唯一后台控制器并回收各业务窗口
 MainWindow::~MainWindow()
 {
+    m_controller->setRestartGuard({});
     disconnect(m_controller, nullptr, this, nullptr);
     disconnect(m_controller, nullptr, m_historyDialog, nullptr);
     disconnect(m_controller, nullptr, m_logDialog, nullptr);
@@ -195,7 +205,7 @@ MainWindow::~MainWindow()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (!m_recipeEditorDialog->confirmApplicationClose())
+    if (!m_restartApproved && !m_recipeEditorDialog->confirmApplicationClose())
     {
         event->ignore();
         return;

@@ -5,7 +5,7 @@
     [string]$InstallDirectory='',
     # 需要迁移的旧客户端数据目录，留空则沿用固定目录。
     [string]$LegacyClientDirectory='',
-    # 需要迁移的旧模拟器状态根目录，仅复制station-*内容。
+    # 需要迁移的旧模拟器状态根目录；留空保留原入口数据设置，仅迁移时复制station-*。
     [string]$LegacySimulatorDirectory=''
 )
 $ErrorActionPreference='Stop'
@@ -82,6 +82,28 @@ function Copy-VerifiedData([string]$Source,[string]$Destination,[switch]$Station
     }
 }
 
+# 未请求迁移时原样保留模拟器参数；迁移时先核对入口实际使用的源目录。
+function Get-SimulatorShortcutArguments([string]$Arguments,[string]$LegacyDirectory,
+                                       [string]$DestinationDirectory,[string]$WorkingDirectory) {
+    if(!$LegacyDirectory) {return $Arguments}
+    # 与主程序迁移使用相同的数据目录参数语法。
+    $pattern='(?:^|\s)--data-dir(?:\s+|=)(?:"([^"]*)"|(\S+))'
+    # 保存旧入口明确指定的数据位置，防止迁移另一目录后丢失原状态。
+    $argument=[regex]::Match($Arguments,$pattern)
+    if($argument.Success) {
+        # 相对路径按原快捷方式工作目录解释。
+        $source=if($argument.Groups[1].Success) {$argument.Groups[1].Value} else {$argument.Groups[2].Value}
+        if(![IO.Path]::IsPathRooted($source)) {
+            if(!$WorkingDirectory) {throw 'Cannot resolve the simulator data directory without its working directory.'}
+            $source=Join-Path $WorkingDirectory $source
+        }
+        if([IO.Path]::GetFullPath($source).TrimEnd('\') -ine [IO.Path]::GetFullPath($LegacyDirectory).TrimEnd('\')) {
+            throw 'Legacy simulator directory differs from the existing desktop configuration.'
+        }
+    }
+    return ([regex]::Replace($Arguments,$pattern,'')).Trim()+' --data-dir "'+$DestinationDirectory+'"'
+}
+
 # 当前用户的固定客户端和模拟器数据目录，不包含程序版本号。
 $paths=Get-WorkbenchDataPaths
 $PackageDirectory=(Resolve-Path -LiteralPath $PackageDirectory).Path
@@ -117,6 +139,10 @@ if($LegacyClientDirectory -and $oldArgument.Success) {
     if([IO.Path]::GetFullPath($oldDirectory).TrimEnd('\') -ine [IO.Path]::GetFullPath($LegacyClientDirectory).TrimEnd('\')) {throw 'Legacy directory differs from the existing desktop configuration.'}
 }
 if(!$LegacyClientDirectory -and $oldArgument.Success -and $oldArgument.Value -match 'StationTestWorkbench-\d+\.\d+\.\d+-win64') {throw 'Supply LegacyClientDirectory to migrate this old version-bound desktop configuration.'}
+# 在复制数据或改变快捷方式前固定并校验模拟器最终参数。
+$simulatorWorkingDirectory=$simulator.WorkingDirectory
+if(!$simulatorWorkingDirectory) {$simulatorWorkingDirectory=Split-Path $simulator.TargetPath -Parent}
+$simulatorArguments=Get-SimulatorShortcutArguments $simulator.Arguments $LegacySimulatorDirectory $paths.Simulator $simulatorWorkingDirectory
 # 保留原快捷方式，便于失败排查。
 $backup=Join-Path (Split-Path $paths.Client -Parent) ('StationTestWorkbench-shortcuts-'+[DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))
 [void][IO.Directory]::CreateDirectory($backup)
@@ -142,11 +168,16 @@ $workbench.TargetPath=Join-Path $InstallDirectory 'StationTestWorkbench.exe'
 $workbench.WorkingDirectory=$InstallDirectory
 $workbench.IconLocation=$workbench.TargetPath+',0'
 $workbench.Save()
-$simulator.Arguments=([regex]::Replace($simulator.Arguments,$dataArgument,'')).Trim()+' --data-dir "'+$paths.Simulator+'"'
+$simulator.Arguments=$simulatorArguments
 $simulator.Save()
 # 重读入口，核验数据位置不再绑定旧版程序目录。
 $check=$shell.CreateShortcut($workbenchPath)
 if($check.TargetPath -ine $workbench.TargetPath -or $check.Arguments -cne $workbench.Arguments) {throw 'Workbench shortcut verification failed.'}
 $check=$shell.CreateShortcut($simulatorPath)
-if(!$check.Arguments.Contains($paths.Simulator)) {throw 'Simulator shortcut verification failed.'}
-[ordered]@{version=$manifest.version;installation=$InstallDirectory;clientData=$paths.Client;simulatorData=$paths.Simulator;migratedFilesVerified=$migratedFiles;shortcutBackup=$backup;originalDataRetained=$true} | ConvertTo-Json
+if($check.Arguments -cne $simulatorArguments) {throw 'Simulator shortcut verification failed.'}
+# 仅报告实际选中的目录；缺少显式参数时继续使用模拟器自身默认值。
+$simulatorDataArgument=[regex]::Match($simulatorArguments,$dataArgument)
+$simulatorData=if($simulatorDataArgument.Success) {
+    if($simulatorDataArgument.Groups[1].Success) {$simulatorDataArgument.Groups[1].Value} else {$simulatorDataArgument.Groups[2].Value}
+} else {$null}
+[ordered]@{version=$manifest.version;installation=$InstallDirectory;clientData=$paths.Client;simulatorData=$simulatorData;simulatorDataMigrated=[bool]$LegacySimulatorDirectory;migratedFilesVerified=$migratedFiles;shortcutBackup=$backup;originalDataRetained=$true} | ConvertTo-Json

@@ -78,7 +78,8 @@ void RecipeStore::publishRecipe(const QJsonObject &recipe)
                 existing.finish();
                 // 插入尚未发布过的新配方版本及内容摘要。
                 QSqlQuery q(m_db);
-                q.prepare("INSERT INTO recipes VALUES(?,?,?,?,?)");
+                q.prepare("INSERT INTO recipes(version,name,recipe_json,sha256,published_at) "
+                          "VALUES(?,?,?,?,?)");
                 q.addBindValue(recipe["version"].toString());
                 q.addBindValue(recipe["name"].toString());
                 q.addBindValue(json(recipe));

@@ -108,13 +108,30 @@ void TestEngine::reserved(const QJsonObject &run, bool ok, const QString &error)
     publish(l, QStringLiteral("等待受理"), QStringLiteral("已记录测试身份，等待工位ACK"));
 }
 
+bool TestEngine::isCurrentRun(const Link &l, const QString &runId) const
+{
+    if (!l.run.isEmpty())
+        return l.run.value("runId").toString() == runId;
+    return l.remoteRun == runId ||
+           (l.remoteRun.isEmpty() && l.view.value("runId").toString() == runId);
+}
+
 void TestEngine::receiveResultConfirmed(Link &l, const QJsonObject &m)
 {
     if (m["runId"].toString() != l.ackPending || l.ackPending.isEmpty())
         return;
     l.ackPending.clear();
-    l.remoteRun.clear();
-    publish(l, {}, QStringLiteral("归档已提交，工位已持久化确认，可进行下一次测试"));
+    if (l.remoteRun == m["runId"].toString())
+        l.remoteRun.clear();
+    if (!l.remoteRun.isEmpty())
+    {
+        l.reconciling = true;
+        query(l, l.remoteRun);
+        publish(l, QStringLiteral("设备仍有其他测试，保持占用"),
+                QStringLiteral("已确认归档，但设备仍占用测试 %1，继续只读核对").arg(l.remoteRun));
+    }
+    else
+        publish(l, {}, QStringLiteral("归档已提交，工位已持久化确认，可进行下一次测试"));
     return;
 }
 
@@ -196,6 +213,7 @@ void TestEngine::terminal(Link &l, const QJsonObject &result)
         emit logMessage(QStringLiteral("结果暂存额度已满，保留远端待确认结果并停止准入"), true);
         return;
     }
+    const bool current = isCurrentRun(l, id);
     if (!l.run.isEmpty() && l.run.value("runId") == result["runId"])
     {
         // 接收按运行配方重新计算的步骤测量和判定。
@@ -207,16 +225,20 @@ void TestEngine::terminal(Link &l, const QJsonObject &result)
             emit logMessage(error, true);
             return;
         }
-        l.remoteUnknown = false;
         l.progress = evaluated;
         l.view["verdict"] = verdict;
         l.view["stored"] = false;
         l.awaitingAck = false;
     }
-    clearExecutionTimeouts(l);
-    resetReconciliation(l);
+    if (current)
+    {
+        l.remoteUnknown = false;
+        clearExecutionTimeouts(l);
+        resetReconciliation(l);
+    }
     m_results.insert(id, {result, true, 0});
-    publish(l, QStringLiteral("等待归档"), QStringLiteral("已收到测试终态，事务提交前不确认结果"));
+    publish(l, current ? QStringLiteral("等待归档") : QString(),
+            current ? QStringLiteral("已收到测试终态，事务提交前不确认结果") : QString());
     emit saveRequested(result);
 }
 
@@ -239,7 +261,7 @@ void TestEngine::resultSaved(const QJsonObject &result, bool ok, bool duplicate,
     {
         pending->writing = false;
         pending->retryAt = m_clock.elapsed() + 1000;
-        if (l.run.value("runId") == result["runId"] || l.remoteRun == id)
+        if (isCurrentRun(l, id))
             publish(l, QStringLiteral("保存失败，待重试"), error);
         emit logMessage(QStringLiteral("终态未确认，等待重新提交：") + error, true);
         return;
@@ -248,7 +270,7 @@ void TestEngine::resultSaved(const QJsonObject &result, bool ok, bool duplicate,
     const auto archived = pending->result;
     send(l, "resultAck", {{"runId", id}});
     m_results.erase(pending);
-    if (l.run.value("runId") == result["runId"] || l.remoteRun == id)
+    if (isCurrentRun(l, id))
     {
         // 接收归档后用于界面显示的已判定步骤列表。
         QJsonArray evaluated;
@@ -275,10 +297,11 @@ void TestEngine::resultSaved(const QJsonObject &result, bool ok, bool duplicate,
         l.interruptionReason.clear();
         resetReconciliation(l);
         l.run = {};
-        l.remoteRun = id;
+        if (l.remoteRun.isEmpty() || l.remoteRun == id)
+            l.remoteRun = id;
         l.ackPending = id;
         l.ackDeadline = m_clock.elapsed() + 500;
-        if (l.remoteUnknown)
+        if (l.remoteUnknown && l.remoteRun == id)
         {
             l.remoteRun.clear();
             l.ackPending.clear();
@@ -292,6 +315,9 @@ void TestEngine::resultSaved(const QJsonObject &result, bool ok, bool duplicate,
                 duplicate ? QStringLiteral("重复结果已核对，等待工位确认")
                           : QStringLiteral("事务提交成功，等待工位持久化确认"));
     }
+    else
+        // 旧归档回报只刷新队列门禁，不覆盖另一轮测试的界面或计时。
+        publish(l);
     emit logMessage(
         QStringLiteral("测试 %1 归档%2")
             .arg(id, duplicate ? QStringLiteral("已存在，重复确认") : QStringLiteral("成功")),

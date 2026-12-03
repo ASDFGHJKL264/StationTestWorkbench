@@ -108,6 +108,15 @@ void TestEngine::receiveRunState(Link &l, const QJsonObject &m)
         resetReconciliation(l);
         l.remoteUnknown = false;
         l.awaitingAck = false;
+        if (l.run.isEmpty())
+        {
+            l.reconciling = true;
+            l.queryRetryAt = m_clock.elapsed() + 3000;
+            publish(l, QStringLiteral("设备有其他测试，保持占用"),
+                    QStringLiteral("设备仍在执行 %1，本地没有该轮恢复身份；继续只读核对")
+                        .arg(l.remoteRun));
+            return;
+        }
         if (l.cancelling)
         {
             l.reconciling = true;
@@ -210,8 +219,11 @@ void TestEngine::resumeStation(int stationId)
     l.view["manualResolved"] = false;
     l.view["runId"] = QString();
     l.view["sn"] = QString();
-    publish(l, QStringLiteral("等待重新核对设备"),
-            QStringLiteral("恢复接入后重新验证身份，旧人工结算结果仍会被隔离"));
+    publish(l, l.connectionConfigured ? QStringLiteral("等待重新核对设备")
+                                     : QStringLiteral("工位未配置连接"),
+            l.connectionConfigured
+                ? QStringLiteral("恢复接入后重新验证身份，旧人工结算结果仍会被隔离")
+                : QStringLiteral("已解除停用；恢复该工位的启动连接配置后，重新启动才能接入"));
 }
 
 void TestEngine::prepareRestore()
@@ -288,8 +300,10 @@ void TestEngine::clearUnknown(Link &l, const QString &reason)
     }
     if (!l.ackPending.isEmpty() && l.view["stored"].toBool())
     {
+        const auto acknowledged = l.ackPending;
         l.ackPending.clear();
-        l.remoteRun.clear();
+        if (l.remoteRun == acknowledged)
+            l.remoteRun.clear();
         publish(l, {}, QStringLiteral("工位已无待确认结果；本地已归档记录保留"));
         return;
     }
@@ -345,14 +359,31 @@ void TestEngine::interruptionRecorded(const QString &id, bool ok, const QString 
         resetReconciliation(l);
         l.interrupting = false;
         l.run = {};
-        l.remoteRun.clear();
+        if (l.remoteRun == id)
+            l.remoteRun.clear();
         l.dispatched = false;
         l.awaitingAck = false;
         l.cancelling = false;
         l.ackPending.clear();
         l.view["stored"] = false;
         l.view["verdict"] = "UNKNOWN";
-        publish(l, QStringLiteral("中断 / 未完成"), reason);
+        if (!l.remoteRun.isEmpty())
+        {
+            // 本地旧任务的中断不能解除设备正在执行的另一轮占用。
+            l.remoteUnknown = false;
+            l.view["runId"] = l.remoteRun;
+            l.view["sn"] = QString();
+            l.view["recipeVersion"] = QString();
+            l.view["recipe"] = QJsonObject{};
+            l.progress = {};
+            l.reconciling = true;
+            query(l, l.remoteRun);
+            publish(l, QStringLiteral("设备有其他测试，保持占用"),
+                    QStringLiteral("旧测试已记为未知，设备仍占用测试 %1，继续核对该轮状态")
+                        .arg(l.remoteRun));
+        }
+        else
+            publish(l, QStringLiteral("中断 / 未完成"), reason);
         emit logMessage(reason, true);
         return;
     }
